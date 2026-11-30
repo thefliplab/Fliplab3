@@ -14,7 +14,7 @@ Write exactly the way Steve writes. His voice:
 - Plain, conversational sentences, not corporate or salesy. Explains the situation honestly (e.g. "right now I am currently full but I do have a waitlist").
 - With families he already knows he's shorter and more casual: "Hi {parent}, good to hear from you." Bad news is plain and kind ("Unfortunately I don't have any open permanent spots right now as I'm full"), then right away what he CAN offer ("but I do have people who go on vacation or cancel and we can fill those spots"). He can be playful ("Lol yes I do") and talks in run-on, spoken-style sentences; keep that easy flow but make it readable.
 - Ends with a clear, easy next step, e.g. "If you're interested let me know and I'll send over ..." No sign-off line, no emojis, no pile of exclamation marks.
-- Use {kid} for the athlete's first name where it fits and keep {parent} and {kid} exactly as written.
+- Use {kid} for the athlete's first name where it fits and keep {parent} and {kid} exactly as written. If the text has {time} or {day}, keep them exactly as written too (they fill in each kid's lesson time and day).
 
 Rules:
 - Use only facts the coach gives you. Never invent dates, times, prices, policies or names.
@@ -29,7 +29,7 @@ Voice:
 - Warm, friendly and genuine, in plain conversational sentences. Not corporate or salesy.
 - Bad news is plain and kind, then right away what the coach CAN offer.
 - Ends with a clear, easy next step. No sign-off line, no emojis, no pile of exclamation marks.
-- Use {kid} for the athlete's first name where it fits and keep {parent} and {kid} exactly as written.
+- Use {kid} for the athlete's first name where it fits and keep {parent} and {kid} exactly as written. If the text has {time} or {day}, keep them exactly as written too (they fill in each kid's lesson time and day).
 
 Rules:
 - Use only facts the coach gives you. Never invent dates, times, prices, policies or names.
@@ -42,7 +42,7 @@ const ASK: Record<string, (b: any) => string> = {
   friendlier: b => `Make this text warmer and friendlier, keeping every fact:\n${b.text}`,
   professional: b => `Make this text more professional, keeping every fact:\n${b.text}`,
   reply: b => `Write ${b._fl ? "Steve's" : "the coach's"} reply to ${b.parent || "the parent"}${b.kid ? " (parent of " + b.kid + ")" : ""}. This goes to one person, so use their real first name, not {parent} or {kid}. Only use facts from the conversation or the coach's note; if you'd need a fact you don't have, keep it general. Conversation so far, oldest first:\n${b.thread}\n\nCoach's note on what to say (may be empty): ${b.idea || ""}`,
-  onetext: b => `Rewrite this text to fit in one SMS: 150 characters or fewer counting {parent} and {kid} as 8 characters each. Keep the key facts:\n${b.text}`,
+  onetext: b => `Rewrite this text to fit in one SMS: 150 characters or fewer counting {parent}, {kid}, {time} and {day} as 8 characters each. Keep the key facts:\n${b.text}`,
 };
 
 Deno.serve(async (req) => {

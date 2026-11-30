@@ -1532,7 +1532,7 @@ async function cmAI(mode) {
   if (mode === 'draft' ? !idea : !text) { m.textContent = mode === 'draft' ? 'Type what you want to say first.' : 'Write or draft a message first.'; return; }
   m.className = 'msg'; m.textContent = '✨ Writing…';
   const aud = CM_AUD.find(a => a[0] === cmAud)[1];
-  const res = await sb.functions.invoke('ai-write', { body: { mode, idea, text, audience: aud === 'Everyone active' ? 'all current families' : aud + ' families' } });
+  const res = await sb.functions.invoke('ai-write', { body: { mode, idea, text, audience: cmAud === 'rem' && remSel ? 'families with a private lesson on ' + remDate() + ' (this is a lesson reminder: use {kid}, {day} and {time} and keep them exactly as written)' : aud === 'Everyone active' ? 'all current families' : aud + ' families' } });
   const err = (res.data && res.data.error) || (res.error && res.error.message);
   if (err || !res.data || !res.data.text) { m.className = 'msg err'; m.textContent = 'AI: ' + (err || 'no answer'); return; }
   cmPrev = $('cm_msg').value; $('cm_msg').value = res.data.text; cmLen();
