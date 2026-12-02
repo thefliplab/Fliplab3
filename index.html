@@ -38,6 +38,7 @@
   .wk input, .wk select { width:auto; flex:1; min-width:120px; margin:0; padding:7px 10px; font-size:14px; }
   .wklabel { font-size:13px; color:var(--muted); font-weight:600; min-width:120px; text-align:center; }
   .dayhd { background:#9FE1CB; color:#2c2c2a; padding:6px 12px; font-weight:600; font-size:13px; margin-top:6px; border-radius:6px 6px 0 0; }
+  .rembtn { float:right; margin:-2px 0 0 8px; padding:1px 8px; font-size:11px; font-weight:600; border:0; border-radius:10px; background:#fff; color:#0F6E56; cursor:pointer; }
   .dayhd.today { background:#1c9a73; color:#fff; } .dayhd span { font-weight:400; opacity:.85; font-size:11px; margin-left:6px; }
   .srow { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid #f0f0f0; font-size:14px; background:#fff; }
   .srow .tm { min-width:72px; color:#666; font-weight:500; }
@@ -276,7 +277,8 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
       <div class="aiOnly" style="display:flex;gap:6px;margin-bottom:6px"><input id="cm_idea" placeholder="✨ What do you want to say? e.g. gym closed Thu for Thanksgiving" style="flex:1;margin:0"><button class="paybtn" style="background:#EEEDFE;color:#3C3489;white-space:nowrap" onclick="cmAI('draft')">✨ Write it</button></div>
       <textarea id="cm_msg" rows="4" placeholder="Hi {parent}! …" oninput="cmLen()"></textarea>
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin:4px 0"><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('shorter')">Shorter</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('friendlier')">Friendlier</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('professional')">More professional</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('onetext')">Fit in 1 text</button><small id="cm_len" style="margin-left:auto;color:#888"></small></div><div id="cm_ai" class="msg"></div>
-      <small style="color:#888;display:block;margin:4px 0 8px">{parent} and {kid} fill in for each family. A family with two kids gets one text. <a href="#" onclick="cmSaveMsg();return false" style="color:#185FA5">Save this message</a> · <a href="#" onclick="cmDelSaved();return false" style="color:#A32D2D">Delete saved</a></small>
+      <div id="cm_prev" class="hidden" style="background:#E1F5EE;color:#085041;border-radius:12px;padding:8px 10px;font-size:13px;margin:4px 0"></div>
+      <small style="color:#888;display:block;margin:4px 0 8px">{parent} and {kid} fill in for each family (Reminder also has {time} and {day}). A family with two kids gets one text. <a href="#" onclick="cmSaveMsg();return false" style="color:#185FA5">Save this message</a> · <a href="#" onclick="cmDelSaved();return false" style="color:#A32D2D">Delete saved</a></small>
       <input id="cm_subj" placeholder="Email subject (default: your gym name)" style="margin:0 0 4px">
       <div id="cm_vwarn"></div><div id="cm_viaBox"></div>
       <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin:0 0 6px;font-weight:400;color:#92400E"><input type="checkbox" id="cm_test" onchange="ss.set('prTest',this.checked);cmCount()" style="width:auto;margin:0">Test mode: texts go to this number, emails to your Yahoo</label>
@@ -1350,7 +1352,10 @@ async function skMAdd(lvId) {
   skMDone(await sb.from('skills').insert({ id: 'SK_' + Date.now(), gym_id: gymId, level_id: lvId, name: v, sort: max + 10, active: true, created_at: new Date().toISOString() }));
 }
 // ================= COMMUNICATE: text blasts to a group (dedup by parent phone, skip unsubscribed) =================
-const CM_AUD = [['active','Everyone active'],['off','Inactive'],['day','A day'],['class','A class'],['wl','Waitlist'],['di','Drop-In'],['pick','Pick kids']];
+const CM_AUD = [['rem','Reminder'],['active','Everyone active'],['off','Inactive'],['day','A day'],['class','A class'],['wl','Waitlist'],['di','Drop-In'],['pick','Pick kids']];
+const REM_TPL = "Hi {parent}! Just a reminder of {kid}'s lesson {day} at {time}. See you then!";
+const remDate = () => new Date(remSel.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });   // "Mon, Nov 30"
+const remDayWord = () => { const t = new Date(); t.setHours(12, 0, 0, 0); const n = Math.round((new Date(remSel.date + 'T12:00:00') - t) / 864e5); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : remDate().replace(',', ''); };
 let cmAud = 'active', cmData = null, cmFams = [], cmOn = new Set(), cmPicked = [], cmSaved = [], cmSkipped = 0;
 async function loadComm() {
   const today = ymd(new Date());
@@ -1410,10 +1415,13 @@ async function cmResend(id) {
   loadComm();
 }
 function cmSetAud(a) {
+  if (a === 'rem' && !remSel) a = 'active';
   cmAud = a;
-  $('cm_aud').innerHTML = CM_AUD.map(([k, n]) => `<button class="paybtn" style="${k === a ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmSetAud('${k}')">${n}</button>`).join('');
+  $('cm_aud').innerHTML = CM_AUD.filter(([k]) => k !== 'rem' || remSel).map(([k, n]) => `<button class="paybtn" style="${k === a ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmSetAud('${k}')">${n}</button>`).join('');
   const days = [...new Set(cmData.L.map(l => l.day).concat(cmData.C.map(c => c.day)))].sort((x, y) => DAYS.indexOf(x) - DAYS.indexOf(y));
-  $('cm_sub').innerHTML = a === 'day' ? `<select id="cm_day" onchange="cmBuild()">${days.map(d => `<option>${esc(d)}</option>`).join('')}</select>`
+  if (a === 'rem' && !$('cm_msg').value.trim()) { $('cm_msg').value = REM_TPL; if (typeof cmLen === 'function') cmLen(); }
+  $('cm_sub').innerHTML = a === 'rem' ? `<div style="font-size:13px;color:#555">🔔 Private lessons on <b>${esc(remDate())}</b> · ${remSel.rows.length} lesson${remSel.rows.length === 1 ? '' : 's'} (classes not included). Fill-ins: {parent} {kid} {time} {day}</div>`
+    : a === 'day' ? `<select id="cm_day" onchange="cmBuild()">${days.map(d => `<option>${esc(d)}</option>`).join('')}</select>`
     : a === 'class' ? `<select id="cm_cls" onchange="cmBuild()">${cmData.C.map(c => `<option value="${esc(c.id)}">${esc(c.class_name)} · ${esc(c.day)} ${esc(c.time)}</option>`).join('') || '<option value="">No classes</option>'}</select>`
     : a === 'pick' ? `<input id="cm_q" placeholder="Search a student to add" oninput="cmSearch()" autocomplete="off"><div id="cm_dd" class="card" style="padding:0;margin:4px 0 0"></div>` : '';
   cmBuild();
@@ -1428,7 +1436,8 @@ function cmBuild() {
   let kids = []; // { phone, email, parent, kid, sid, unsub }
   const fromStu = id => { const s = byId[id]; if (s) kids.push({ phone: s.parent_phone, email: s.parent_email, parent: s.parent_name, kid: s.first_name, sid: s.id, unsub: !!s.unsubscribed }); };
   const fromWl = w => { const s = byId[w.student_id] || {}; kids.push({ phone: s.parent_phone || w.parent_phone, email: s.parent_email || w.parent_email, parent: s.parent_name || w.parent_name, kid: s.first_name || (w.student_name || '').split(' ')[0], sid: w.student_id, unsub: !!s.unsubscribed || (w.extra || {}).Unsubscribed === 'Yes' }); };
-  if (cmAud === 'active') students.filter(s => isOn(s) && (grp.priv.has(s.id) || grp.cls.has(s.id))).forEach(s => fromStu(s.id));
+  if (cmAud === 'rem') remSel.rows.forEach(p => { const n = kids.length; fromStu(p.student_id); if (kids[n]) kids[n].time = p.time; });
+  else if (cmAud === 'active') students.filter(s => isOn(s) && (grp.priv.has(s.id) || grp.cls.has(s.id))).forEach(s => fromStu(s.id));
   else if (cmAud === 'off') students.filter(s => !isOn(s)).forEach(s => fromStu(s.id));
   else if (cmAud === 'day') { const day = $('cm_day') && $('cm_day').value, cls = new Set(d.C.filter(c => c.day === day).map(c => c.id));
     new Set(d.L.filter(l => l.day === day).map(l => l.student_id).concat(d.E.filter(e => cls.has(e.schedule_id)).map(e => e.student_id))).forEach(fromStu); }
@@ -1440,7 +1449,7 @@ function cmBuild() {
   const fam = {};
   kids.filter(k => !k.unsub).forEach(k => { const key = String(k.phone || '').replace(/\D/g, '').slice(-10) || (okMail(k.email) ? String(k.email).trim().toLowerCase() : '') || 'none:' + k.sid;
     const f = fam[key] = fam[key] || { key, phone: k.phone, email: okMail(k.email) ? String(k.email).trim() : '', parent: k.parent, kids: [], sid: k.sid };
-    if (!f.email && okMail(k.email)) f.email = String(k.email).trim(); if (!f.kids.includes(k.kid)) f.kids.push(k.kid); });
+    if (!f.email && okMail(k.email)) f.email = String(k.email).trim(); if (!f.kids.includes(k.kid)) f.kids.push(k.kid); if (k.time) (f.times = f.times || []).push({ kid: k.kid, time: k.time }); });
   const keep = Object.fromEntries((cmFams || []).map(f => [f.key, f]));
   cmFams = Object.values(fam).sort((a, b) => String(a.parent || '').localeCompare(String(b.parent || '')));
   cmOn = new Set(cmFams.filter(f => !f.key.startsWith('none:')).map(f => f.key));
@@ -1461,7 +1470,7 @@ function cmRender() {
       + `</div>` + (f.vOk === false && f.vTried ? `<small style="color:#92400E">No Voice text from them in 30 days. Stays on Cell.</small>` : '');
     return `<label class="arow" style="font-weight:400;margin:0;cursor:pointer;${chg ? 'border-left:3px solid #EF9F27;border-radius:0' : ''}"><input type="checkbox" ${cmOn.has(f.key) ? 'checked' : ''} ${no ? 'disabled' : ''} onchange="cmOn.has('${f.key}')?cmOn.delete('${f.key}'):cmOn.add('${f.key}');cmCount()" style="width:auto;margin:0"><div class="who"><b>${esc(f.parent || 'Parent')}</b><small>${esc(f.kids.join(' and '))} · ${no ? 'no phone or email' : [f.phone && esc(fmtPhone(f.phone)), f.email && esc(f.email)].filter(Boolean).join(' · ')}</small>${sw}</div></label>`; }).join('')
     + (cmSkipped ? `<div class="center" style="font-size:12px">${cmSkipped} unsubscribed left out</div>` : '') || '<div class="center">' + (cmAud === 'pick' ? 'Search above to add kids' : 'No families') + '</div>';
-  cmCount();
+  cmCount(); remPrev();
 }
 // Voice families: everyone who ever texted the Voice number (read from Gmail by voice-send {list}). Only the last 30 days can get Voice texts.
 let cmVL = null;
@@ -1505,9 +1514,16 @@ function cmUseSaved() { const m = cmSaved.find(x => x.id === $('cm_saved').value
 // Voice safety net: Google Voice cuts long texts. 160 characters, or 70 if the text has an emoji / curly quote / long dash.
 const vLim = t => /[^\n\r\x20-\x7E]/.test(t) ? 70 : 160;
 const vOver = t => t.length > vLim(t);
-const cmFill = (tpl, f) => tpl.replace(/\{parent\}/g, (f.parent || '').split(' ')[0] || 'there').replace(/\{kid\}/g, f.kids.join(' and '));
+const cmTime = f => { const t = (f.times || []).sort((a, b) => timeVal(a.time) - timeVal(b.time)), u = [...new Set(t.map(x => x.time))];
+  return u.length <= 1 ? (u[0] || '') : u.map(tm => tm + ' (' + t.filter(x => x.time === tm).map(x => x.kid).join(' and ') + ')').join(' and '); };
+function remPrev() {   // Reminder only: show the first checked family's text, filled in
+  const b = $('cm_prev'), f = cmAud === 'rem' && cmFams.find(x => cmOn.has(x.key)), t = $('cm_msg').value.trim();
+  b.classList.toggle('hidden', !(f && t)); if (f && t) b.textContent = 'Preview: ' + cmFill(t, f);
+}
+const cmFill = (tpl, f) => tpl.replace(/\{parent\}/g, (f.parent || '').split(' ')[0] || 'there').replace(/\{kid\}/g, f.kids.join(' and '))
+  .replace(/\{time\}/g, cmTime(f)).replace(/\{day\}/g, remSel && cmAud === 'rem' ? remDayWord() : 'today');
 function cmVoiceToCell() { cmFams.forEach(f => { if (f.tx === 'voice') f.tx = 'cell'; }); cmRender(); }
-function cmLen() { setTimeout(cmCount); const n = $('cm_msg').value.replace(/\{parent\}|\{kid\}/g, 'xxxxxxxx').length; $('cm_len').textContent = n ? n + ' chars · ' + (n <= 160 ? '1 text' : Math.ceil(n / 153) + ' texts') : ''; }
+function cmLen() { setTimeout(cmCount); setTimeout(remPrev); const n = $('cm_msg').value.replace(/\{parent\}|\{kid\}|\{time\}|\{day\}/g, 'xxxxxxxx').length; $('cm_len').textContent = n ? n + ' chars · ' + (n <= 160 ? '1 text' : Math.ceil(n / 153) + ' texts') : ''; }
 let cmPrev = '';
 function cmUndo() { $('cm_msg').value = cmPrev; cmLen(); $('cm_ai').textContent = ''; }
 async function cmAI(mode) {
@@ -1516,7 +1532,7 @@ async function cmAI(mode) {
   if (mode === 'draft' ? !idea : !text) { m.textContent = mode === 'draft' ? 'Type what you want to say first.' : 'Write or draft a message first.'; return; }
   m.className = 'msg'; m.textContent = '✨ Writing…';
   const aud = CM_AUD.find(a => a[0] === cmAud)[1];
-  const res = await sb.functions.invoke('ai-write', { body: { mode, idea, text, audience: aud === 'Everyone active' ? 'all current families' : aud + ' families' } });
+  const res = await sb.functions.invoke('ai-write', { body: { mode, idea, text, audience: cmAud === 'rem' && remSel ? 'families with a private lesson on ' + remDate() + ' (this is a lesson reminder: use {kid}, {day} and {time} and keep them exactly as written)' : aud === 'Everyone active' ? 'all current families' : aud + ' families' } });
   const err = (res.data && res.data.error) || (res.error && res.error.message);
   if (err || !res.data || !res.data.text) { m.className = 'msg err'; m.textContent = 'AI: ' + (err || 'no answer'); return; }
   cmPrev = $('cm_msg').value; $('cm_msg').value = res.data.text; cmLen();
@@ -1539,8 +1555,8 @@ async function cmSend() {
   r.className = 'msg err';
   if (!tpl) return r.textContent = 'Type a message.';
   if (!picks.length) return r.textContent = 'Pick at least one family.';
-  const label = CM_AUD.find(a => a[0] === cmAud)[1].replace('A day', ($('cm_day') || {}).value || 'Day').replace('A class', ($('cm_cls') && $('cm_cls').selectedOptions[0] ? $('cm_cls').selectedOptions[0].text.split(' · ')[0] : 'Class'));
-  const fill = f => tpl.replace(/\{parent\}/g, (f.parent || '').split(' ')[0] || 'there').replace(/\{kid\}/g, f.kids.join(' and '));
+  const label = CM_AUD.find(a => a[0] === cmAud)[1].replace('Reminder', remSel ? 'Reminder ' + remDate() : 'Reminder').replace('A day', ($('cm_day') || {}).value || 'Day').replace('A class', ($('cm_cls') && $('cm_cls').selectedOptions[0] ? $('cm_cls').selectedOptions[0].text.split(' · ')[0] : 'Class'));
+  const fill = f => cmFill(tpl, f);
   let tl = picks.filter(f => f.phone && f.tx !== 'off'), el = picks.filter(f => f.email && f.em);
   if (test) { tl = tl.slice(0, 3); el = el.slice(0, 3); }
   if (!tl.length && !el.length) return r.textContent = 'Nothing to send. These families have texts and email turned off, or no phone or email on file.';
@@ -2521,6 +2537,10 @@ async function schAddKid(cid) {
   if (!clRows.some(c => c.id === cid)) return alert('Class not found — open the Classes tab.');
   ckOpen(cid); ckOnce = true; ckWhen(); ckCheck();
 }
+// 🔔 Remind (Schedule day header): private lessons actually on that date (moves in, cancels/Away out, coach days off out) → Communicate "Lessons on <date>"
+let remSel = null;
+const remRows = (day, date) => weekRows.filter(p => p.day === day && p.status !== 'Cancelled' && p.student_id && !offOn(date, p.coach));
+function remDay(day, date) { remSel = { day, date, rows: remRows(day, date) }; cmAud = 'rem'; go('comm'); }
 function renderWeek() {
   const wd = weekDates(), ws = ymd(wd[0].date), md = ws.slice(5);
   const coach = $('coachFilter').value, q = $('schedSearch').value.trim().toLowerCase();
@@ -2555,7 +2575,7 @@ function renderWeek() {
     const list = Object.values(times).sort((a, b) => timeVal(a.time) - timeVal(b.time));
     fill[d.name] = { total: list.filter(mine).length, open: 0, away: 0 };
     const dOff = offOn(ymd(d.date), coach);
-    html += `<div class="dayhd${d.name === todayName ? ' today' : ''}">${d.name}<span>${d.label}</span>${dOff ? ` <span style="background:#FEF3C7;color:#92400E;border-radius:10px;padding:1px 8px;opacity:1">Day off${dOff.note ? ' · ' + esc(dOff.note) : ''}</span>` : ''}{{FILL_${d.name}}}</div><div class="card" style="padding:0;margin-bottom:6px;border-radius:0 0 10px 10px;overflow:hidden">`;
+    html += `<div class="dayhd${d.name === todayName ? ' today' : ''}">${d.name}<span>${d.label}</span>${dOff ? ` <span style="background:#FEF3C7;color:#92400E;border-radius:10px;padding:1px 8px;opacity:1">Day off${dOff.note ? ' · ' + esc(dOff.note) : ''}</span>` : ''}${remRows(d.name, ymd(d.date)).length && ymd(d.date) >= ymd(new Date()) ? `<button class="rembtn" onclick="remDay('${d.name}','${ymd(d.date)}')">🔔 Remind</button>` : ''}{{FILL_${d.name}}}</div><div class="card" style="padding:0;margin-bottom:6px;border-radius:0 0 10px 10px;overflow:hidden">`;
     const dCls = clsSched.filter(c => c.day === d.name && (!coach || !c.coach || c.coach === coach) && (!q || wkKids(c).some(k => (k.student_name || '').toLowerCase().includes(q)))).sort((a, b) => timeVal(a.time) - timeVal(b.time));
     const clsOut = t => { let h = ''; while (dCls.length && (t === null || timeVal(dCls[0].time) <= t)) h += schClsHtml(dCls.shift()); return h; };
     if (!list.length && !dCls.length) html += '<div class="srow" style="color:#aaa;font-style:italic">No slots configured</div>';
