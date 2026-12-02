@@ -1,6 +1,6 @@
 // FlipLab 3.0 — send email. Flip Lab: through Yahoo as "Flip Lab" <thefliplab@yahoo.com>. Other gyms: only through their OWN connected email (email-connect).
 // Called by the admin page (signed-in user; verify_jwt on).
-//   { messages: [{ to, subject, text, student_id?, family? }], batch? }  → up to 40 per call, ~2s apart, fresh connection every 8; one 30s retry, then the rest are marked paused
+//   { messages: [{ to, subject, text, student_id?, family? }], batch? }  → up to 25 per call on ONE login (page sends 20), 4s apart; any error stops the call (no re-login), rest marked Failed → { sent, failed, stopped }
 //   Each email logged to email_log (status Sent / Failed).
 // Secrets: YAHOO_APP_PASSWORD (Yahoo app password "FlipLab 3.0"); YAHOO_USER optional (default thefliplab@yahoo.com).
 // Uses port 465 (Supabase blocks 25 and 587).
@@ -52,35 +52,28 @@ Deno.serve(async (req) => {
   const { data: gs } = await db.from("gym_settings").select("value").eq("gym_id", gym).eq("key", "settings").maybeSingle();
   const color = /^#[0-9a-f]{6}$/i.test(gs?.value?.color || "") ? gs!.value.color : "#1D9E75";
 
-  // Yahoo cuts a connection off after ~10 emails, so open a fresh connection every 8 (same as before).
-  // If the server drops us / refuses login: wait 30s, try ONCE more; still no → stop and mark the rest "paused" (don't hammer it).
+  // Steve, Dec 2: Yahoo blocks the account ("Too many bad auth attempts") when we log in over and over.
+  // So: ONE login per call (page sends 20; 25 max), 4s apart. Any error → stop, no automatic re-login; the rest are
+  // marked Failed so Steve can tap Resend later. The page waits 60s between calls (one login each).
   const connect = () => new SMTPClient({ connection: { hostname: host, port: 465, tls: true, auth: { username: from, password: pw! } } });
   const close = async (c: SMTPClient | null) => { try { await c?.close(); } catch (_) { /* already closed */ } };
-  let client: SMTPClient | null = null, onThis = 0, retried = false, paused = false;
-  const sendOne = async (mail: Record<string, string>) => {
-    if (!client || onThis >= 8) { await close(client); if (client) await sleep(3000); client = connect(); onThis = 0; }
-    onThis++;
-    await client.send(mail as never);
-  };
   const errOf = (e: unknown) => String((e as Error)?.message || e).slice(0, 300);
+  let client: SMTPClient | null = null, stopped = "";
 
   const results = [];
-  for (const [i, m] of messages.slice(0, 40).entries()) {
+  for (const [i, m] of messages.slice(0, 25).entries()) {
     const to = String(m.to || "").trim();
     let ok = false, error: string | undefined;
     const mail = { from: `${name} <${from}>`, to, subject: m.subject || name, content: m.text, html: toHtml(m.text || "", color) };
     if (!okEmail(to) || !m.text) error = "Bad email address or empty message";
-    else if (paused) error = "Mail server paused sending. Resend in 30 min.";
+    else if (stopped) error = stopped;
     else {
-      if (i > 0) await sleep(2000);   // go easy on the mail server
-      try { await sendOne(mail); ok = true; }
+      if (i > 0) await sleep(4000);   // go easy on the mail server
+      try { if (!client) client = connect(); await client.send(mail as never); ok = true; }
       catch (e) {
         error = errOf(e);
-        if (!retried) {
-          retried = true; await close(client); client = null; await sleep(30000);
-          try { await sendOne(mail); ok = true; error = undefined; }
-          catch (e2) { error = errOf(e2); paused = true; }
-        } else paused = true;
+        stopped = /auth/i.test(error) ? "Yahoo is blocking logins for now. Resend in 30 min." : "Mail server stopped this send. Tap Resend.";
+        await close(client); client = null;
       }
     }
     await db.from("email_log").insert({ gym_id: gym, to_email: to || "(none)", student_id: m.student_id || null, family_name: m.family || null,
@@ -88,5 +81,5 @@ Deno.serve(async (req) => {
     results.push({ to, ok, error, family: m.family || null });
   }
   await close(client);
-  return json({ sent: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results });
+  return json({ sent: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, stopped: stopped || null, results });
 });
