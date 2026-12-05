@@ -5,13 +5,19 @@
 //   { test: true }  ← signed-in admin ("Send me a test"): one sample email to the gym's Yahoo address only.
 //   { resend: true } ← "send missing": same kids, but only those with no answer AND no Sent RSVP email this week
 //                     to the address now on file. Safe to run twice — nobody gets a second copy.
-// If Yahoo rejects or hangs on one email (20s limit), it's logged Failed and the connection is reopened,
-// so one bad email can't stop the rest. The summary to Steve lists failed kids by name.
+//                     Optional skip: [student ids] leaves those kids out (e.g. a bad address).
+// v8 (Dec 4): can't crash on a Yahoo error. If an email fails, the connection is dropped, we wait 60s and log in
+// ONCE more. If anything fails after that (or Yahoo refuses the login), we stop logging in — every kid not yet
+// emailed is logged Failed ("Yahoo blocked login – use Send missing"), so nobody goes missing silently.
 // Who gets it: kids enrolled (not Dropped/Waitlisted) in active weekly Sunday classes, with no answer yet this week.
 // Each kid gets a class_rsvp row (week_start = Monday) with a token; the buttons open <site_url>rsvp.html?t=..&a=yes|no.
 // Sends through Yahoo (same as send-email), logs email_log, then emails Steve a short summary.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
+
+// Safety net: denomailer logs in in the background; a refused login there must never crash the whole function.
+addEventListener("unhandledrejection", (e) => { e.preventDefault(); console.error("class-rsvp: background error", String((e as PromiseRejectionEvent).reason).slice(0, 300)); });
+addEventListener("error", (e) => { e.preventDefault(); console.error("class-rsvp: background error", String((e as ErrorEvent).message).slice(0, 300)); });
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
@@ -19,6 +25,7 @@ const okEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || "")
 const esc = (s: string) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const BRAND = "#4349C6", COACH = "Coach Steve";
+const BLOCKED = "Yahoo blocked login – use Send missing";
 
 // New York calendar date/time parts
 function ny() {
@@ -66,93 +73,108 @@ Deno.serve(async (req) => {
     gyms = data || [];
   } else return json({ error: "Nothing to do" }, 400);
 
-  const connect = () => new SMTPClient({ connection: { hostname: "smtp.mail.yahoo.com", port: 465, tls: true, auth: { username: from, password: pw } } });
-  let client: SMTPClient;
-  try { client = connect(); }
-  catch (e) { return json({ error: "Couldn't connect to Yahoo: " + String(e).slice(0, 200) }, 500); }
-  // One email, max 20s. On any error/hang: drop the connection and open a fresh one for the next email.
+  // Yahoo connection. Login happens in the background; any error there is caught by the safety net above
+  // and shows up as a failed send here.
+  const connect = (): SMTPClient | null => {
+    try { return new SMTPClient({ connection: { hostname: "smtp.mail.yahoo.com", port: 465, tls: true, auth: { username: from, password: pw } } }); }
+    catch (e) { console.error("class-rsvp: connect failed", String(e).slice(0, 300)); return null; }
+  };
+  const drop = (c: SMTPClient | null) => { if (c) Promise.resolve().then(() => c.close()).catch(() => {}); };
+  let client = connect(), relogins = 0, blocked = !client;
+
+  // One email, max 20s. First failure: drop connection, wait 60s, log in once more.
+  // Any failure after that: stop logging in (blocked) so Yahoo doesn't lock us out.
   const send = async (to: string, subject: string, html: string, text: string) => {
+    if (blocked || !client) { blocked = true; throw new Error(BLOCKED); }
     let timer: number | undefined;
     const p = client.send({ from: `Flip Lab <${from}>`, to, subject, content: text, html });
-    p.catch(() => {});   // if it times out, a late error mustn't crash the function
+    p.catch(() => {});   // a late error after a timeout mustn't crash the function
     try {
       await Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("Timed out after 20s")), 20000); })]);
     } catch (e) {
-      const old = client;
-      Promise.resolve().then(() => old.close()).catch(() => {});   // drop the broken connection
-      try { client = connect(); } catch (_) { /* next send will fail and be logged */ }
+      drop(client); client = null;
+      if (relogins >= 1) blocked = true;
+      else { relogins++; await sleep(60000); client = connect(); if (!client) blocked = true; }
       throw e;
     } finally { clearTimeout(timer); }
   };
 
   const out: Record<string, unknown>[] = [];
   for (const g of gyms) {
-    const { data: S } = await db.from("gym_settings").select("key,value").eq("gym_id", g.id).in("key", ["rsvp_friday", "site_url"]);
-    const set = Object.fromEntries((S || []).map((x) => [x.key, x.value]));
-    const sw = set.rsvp_friday || {}, site = String(set.site_url || "https://deploy-preview-1--fliplab3-admin.netlify.app/").replace(/\/?$/, "/");
-    if (body.cron && (!sw.on || sw.last_week === ws)) { out.push({ gym: g.name, skipped: !sw.on ? "switch OFF" : "already sent this week" }); continue; }
-
-    const { data: C } = await db.from("class_schedule").select("id,class_name,time").eq("gym_id", g.id).eq("active", true).eq("kind", "weekly").eq("day", "Sunday");
-    if (body.test) {
-      const c = (C || [])[0] || { class_name: "Sunday class", time: "10:30 AM" };
-      try {
-        await send(from, `[TEST] Is Zoey coming Sunday ${sunLabel}?`, emailHtml(g.name, "Steve", "Zoey", sunLabel, c.time, site + "rsvp.html?t=TEST&a=yes", site + "rsvp.html?t=TEST&a=no", site + "portal.html"),
-          `TEST — this is what families get on Friday.\nWill Zoey be at Sunday's class on ${sunLabel} at ${c.time}?`);
-        out.push({ gym: g.name, test: true, to: from });
-      } catch (e) { out.push({ gym: g.name, error: String((e as Error)?.message || e).slice(0, 300) }); }
-      continue;
-    }
-    if (body.cron) await db.from("gym_settings").upsert({ gym_id: g.id, key: "rsvp_friday", value: { ...sw, last_week: ws }, updated_at: new Date().toISOString() });
-
-    const ids = (C || []).map((c) => c.id);
-    const [{ data: E }, { data: R }] = await Promise.all([
-      ids.length ? db.from("class_enrollments").select("schedule_id,student_id,student_name,email,parent_name,status").in("schedule_id", ids) : Promise.resolve({ data: [] as any[] }),
-      ids.length ? db.from("class_rsvp").select("*").in("schedule_id", ids).eq("week_start", ws) : Promise.resolve({ data: [] as any[] }),
-    ]);
-    const kids = (E || []).filter((e) => e.status !== "Dropped" && e.status !== "Waitlisted");
-    const sids = [...new Set(kids.map((k) => k.student_id))];
-    const { data: ST } = sids.length ? await db.from("students").select("id,first_name,last_name,parent_name,parent_email,unsubscribed").in("id", sids) : { data: [] as any[] };
-    const stu = Object.fromEntries((ST || []).map((s) => [s.id, s]));
-    // "send missing": who already got a Sent RSVP email this week (student + address)
-    const already = new Set<string>();
-    if (body.resend && sids.length) {
-      const { data: L } = await db.from("email_log").select("student_id,to_email").eq("gym_id", g.id).eq("body", "Friday RSVP email")
-        .eq("status", "Sent").gte("sent_at", ws).in("student_id", sids);
-      (L || []).forEach((l) => already.add(l.student_id + "|" + String(l.to_email || "").trim().toLowerCase()));
-    }
-    let sent = 0, failed = 0; const skipped: string[] = [], failedNames: string[] = [], batch = crypto.randomUUID();
-    for (const k of kids) {
-      const s = stu[k.student_id] || {}, c = (C || []).find((x) => x.id === k.schedule_id)!;
-      const name = ((s.first_name || "") + " " + (s.last_name || "")).trim() || k.student_name || "";
-      const first = s.first_name || name.split(" ")[0] || "your athlete";
-      const cur = (R || []).find((r) => r.schedule_id === k.schedule_id && r.student_id === k.student_id);
-      if (cur?.answer) { skipped.push(name + " (already answered)"); continue; }
-      const to = String(s.parent_email || k.email || "").trim();
-      if (!okEmail(to)) { skipped.push(name + " (no email)"); continue; }
-      if (body.resend && already.has(k.student_id + "|" + to.toLowerCase())) continue;   // already got it this week
-      const t = cur?.token || token();
-      const up = await db.from("class_rsvp").upsert({ gym_id: g.id, schedule_id: k.schedule_id, student_id: k.student_id, student_name: name, week_start: ws, token: t,
-        once: cur?.once || false, source: cur?.source || "admin", answer: cur?.answer || null }, { onConflict: "gym_id,schedule_id,student_id,week_start" });
-      if (up.error) { failed++; skipped.push(name + " (" + up.error.message + ")"); continue; }
-      const parentFirst = String(s.parent_name || k.parent_name || "").split(" ")[0] || "there";
-      const subject = `Is ${first} coming Sunday ${sunLabel}?`;
-      let ok = false, error: string | null = null;
-      try {
-        if (sent + failed > 0) await sleep(1500);
-        await send(to, subject, emailHtml(g.name, parentFirst, first, sunLabel, c.time, `${site}rsvp.html?t=${t}&a=yes`, `${site}rsvp.html?t=${t}&a=no`, `${site}portal.html`),
-          `Hi ${parentFirst},\nWill ${first} be at Sunday's class on ${sunLabel} at ${c.time}?\nYes: ${site}rsvp.html?t=${t}&a=yes\nCan't make it: ${site}rsvp.html?t=${t}&a=no\nOr reply in your parent portal: ${site}portal.html`);
-        ok = true; sent++;
-      } catch (e) { failed++; failedNames.push(name); error = String((e as Error)?.message || e).slice(0, 300); }
-      await db.from("email_log").insert({ gym_id: g.id, to_email: to, student_id: k.student_id, family_name: name, subject, body: "Friday RSVP email", status: ok ? "Sent" : "Failed", error, batch });
-    }
     try {
-      await sleep(1500);
-      const label = body.resend ? "Missing RSVP emails" : "Friday RSVP email";
-      await send(from, `${label}: ${sent} sent${failed ? `, ${failed} failed` : ""}`, `<div style="font-family:Arial,sans-serif;font-size:15px">Sunday ${sunLabel}: <b>${sent}</b> sent${failed ? `, <b>${failed}</b> failed` : ""}.${failedNames.length ? "<br><br><b>Failed:</b><br>" + failedNames.map(esc).join("<br>") : ""}${skipped.length ? "<br><br>Skipped:<br>" + skipped.map(esc).join("<br>") : ""}</div>`,
-        `Sunday ${sunLabel}: ${sent} sent${failed ? `, ${failed} failed` : ""}.${failedNames.length ? "\nFailed:\n" + failedNames.join("\n") : ""}${skipped.length ? "\nSkipped:\n" + skipped.join("\n") : ""}`);
-    } catch (_) { /* summary is best-effort */ }
-    out.push({ gym: g.name, sent, failed, failedNames, skipped });
+      const { data: S } = await db.from("gym_settings").select("key,value").eq("gym_id", g.id).in("key", ["rsvp_friday", "site_url"]);
+      const set = Object.fromEntries((S || []).map((x) => [x.key, x.value]));
+      const sw = set.rsvp_friday || {}, site = String(set.site_url || "https://deploy-preview-1--fliplab3-admin.netlify.app/").replace(/\/?$/, "/");
+      if (body.cron && (!sw.on || sw.last_week === ws)) { out.push({ gym: g.name, skipped: !sw.on ? "switch OFF" : "already sent this week" }); continue; }
+
+      const { data: C } = await db.from("class_schedule").select("id,class_name,time").eq("gym_id", g.id).eq("active", true).eq("kind", "weekly").eq("day", "Sunday");
+      if (body.test) {
+        const c = (C || [])[0] || { class_name: "Sunday class", time: "10:30 AM" };
+        try {
+          await send(from, `[TEST] Is Zoey coming Sunday ${sunLabel}?`, emailHtml(g.name, "Steve", "Zoey", sunLabel, c.time, site + "rsvp.html?t=TEST&a=yes", site + "rsvp.html?t=TEST&a=no", site + "portal.html"),
+            `TEST — this is what families get on Friday.\nWill Zoey be at Sunday's class on ${sunLabel} at ${c.time}?`);
+          out.push({ gym: g.name, test: true, to: from });
+        } catch (e) { out.push({ gym: g.name, error: String((e as Error)?.message || e).slice(0, 300) }); }
+        continue;
+      }
+      if (body.cron) await db.from("gym_settings").upsert({ gym_id: g.id, key: "rsvp_friday", value: { ...sw, last_week: ws }, updated_at: new Date().toISOString() });
+
+      const ids = (C || []).map((c) => c.id);
+      const [{ data: E }, { data: R }] = await Promise.all([
+        ids.length ? db.from("class_enrollments").select("schedule_id,student_id,student_name,email,parent_name,status").in("schedule_id", ids) : Promise.resolve({ data: [] as any[] }),
+        ids.length ? db.from("class_rsvp").select("*").in("schedule_id", ids).eq("week_start", ws) : Promise.resolve({ data: [] as any[] }),
+      ]);
+      const kids = (E || []).filter((e) => e.status !== "Dropped" && e.status !== "Waitlisted");
+      const sids = [...new Set(kids.map((k) => k.student_id))];
+      const { data: ST } = sids.length ? await db.from("students").select("id,first_name,last_name,parent_name,parent_email,unsubscribed").in("id", sids) : { data: [] as any[] };
+      const stu = Object.fromEntries((ST || []).map((s) => [s.id, s]));
+      // "send missing": who already got a Sent RSVP email this week (student + address)
+      const already = new Set<string>();
+      if (body.resend && sids.length) {
+        const { data: L } = await db.from("email_log").select("student_id,to_email").eq("gym_id", g.id).eq("body", "Friday RSVP email")
+          .eq("status", "Sent").gte("sent_at", ws).in("student_id", sids);
+        (L || []).forEach((l) => already.add(l.student_id + "|" + String(l.to_email || "").trim().toLowerCase()));
+      }
+      let sent = 0, failed = 0; const skipped: string[] = [], failedNames: string[] = [], batch = crypto.randomUUID();
+      for (const k of kids) {
+        const s = stu[k.student_id] || {}, c = (C || []).find((x) => x.id === k.schedule_id)!;
+        const name = ((s.first_name || "") + " " + (s.last_name || "")).trim() || k.student_name || "";
+        const first = s.first_name || name.split(" ")[0] || "your athlete";
+        const cur = (R || []).find((r) => r.schedule_id === k.schedule_id && r.student_id === k.student_id);
+        if (cur?.answer) { skipped.push(name + " (already answered)"); continue; }
+        const to = String(s.parent_email || k.email || "").trim();
+        if (!okEmail(to)) { skipped.push(name + " (no email)"); continue; }
+        if (body.resend && already.has(k.student_id + "|" + to.toLowerCase())) continue;   // already got it this week
+        if (body.resend && Array.isArray(body.skip) && body.skip.includes(k.student_id)) continue;   // left out on purpose (e.g. bad address)
+        const t = cur?.token || token();
+        const up = await db.from("class_rsvp").upsert({ gym_id: g.id, schedule_id: k.schedule_id, student_id: k.student_id, student_name: name, week_start: ws, token: t,
+          once: cur?.once || false, source: cur?.source || "admin", answer: cur?.answer || null }, { onConflict: "gym_id,schedule_id,student_id,week_start" });
+        if (up.error) { failed++; skipped.push(name + " (" + up.error.message + ")"); continue; }
+        const parentFirst = String(s.parent_name || k.parent_name || "").split(" ")[0] || "there";
+        const subject = `Is ${first} coming Sunday ${sunLabel}?`;
+        let ok = false, error: string | null = null;
+        try {
+          if (!blocked && sent + failed > 0) await sleep(1500);
+          await send(to, subject, emailHtml(g.name, parentFirst, first, sunLabel, c.time, `${site}rsvp.html?t=${t}&a=yes`, `${site}rsvp.html?t=${t}&a=no`, `${site}portal.html`),
+            `Hi ${parentFirst},\nWill ${first} be at Sunday's class on ${sunLabel} at ${c.time}?\nYes: ${site}rsvp.html?t=${t}&a=yes\nCan't make it: ${site}rsvp.html?t=${t}&a=no\nOr reply in your parent portal: ${site}portal.html`);
+          ok = true; sent++;
+        } catch (e) { failed++; failedNames.push(name); error = String((e as Error)?.message || e).slice(0, 300); }
+        await db.from("email_log").insert({ gym_id: g.id, to_email: to, student_id: k.student_id, family_name: name, subject, body: "Friday RSVP email", status: ok ? "Sent" : "Failed", error, batch });
+      }
+      if (!blocked) {
+        try {
+          await sleep(1500);
+          const label = body.resend ? "Missing RSVP emails" : "Friday RSVP email";
+          await send(from, `${label}: ${sent} sent${failed ? `, ${failed} failed` : ""}`, `<div style="font-family:Arial,sans-serif;font-size:15px">Sunday ${sunLabel}: <b>${sent}</b> sent${failed ? `, <b>${failed}</b> failed` : ""}.${failedNames.length ? "<br><br><b>Failed:</b><br>" + failedNames.map(esc).join("<br>") : ""}${skipped.length ? "<br><br>Skipped:<br>" + skipped.map(esc).join("<br>") : ""}</div>`,
+            `Sunday ${sunLabel}: ${sent} sent${failed ? `, ${failed} failed` : ""}.${failedNames.length ? "\nFailed:\n" + failedNames.join("\n") : ""}${skipped.length ? "\nSkipped:\n" + skipped.join("\n") : ""}`);
+        } catch (_) { /* summary is best-effort */ }
+      }
+      out.push({ gym: g.name, sent, failed, failedNames, skipped, blocked });
+    } catch (e) {
+      console.error("class-rsvp: gym loop error", String(e).slice(0, 300));
+      out.push({ gym: g.name, error: String((e as Error)?.message || e).slice(0, 300) });
+    }
   }
-  try { await client.close(); } catch (_) { /* closed */ }
+  drop(client);
   return json({ ok: true, week: ws, out });
 });
