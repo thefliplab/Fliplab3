@@ -217,6 +217,7 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
       <button class="paybtn" style="background:var(--mint);color:#fff" onclick="clNew()">+ New</button></div>
     <div class="card" id="rf_bar" style="padding:10px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:14px">📧 Friday RSVP email</b><span id="rf_st" style="font-size:13px;color:#888;flex:1">…</span>
       <button class="paybtn" id="rf_btn" onclick="rfToggle()" disabled>…</button><button class="paybtn" style="background:#eef0f2;color:#555" id="rf_test" onclick="rfTest()">Send me a test</button></div>
+    <div id="rm_bar"></div>
     <div id="cl_list"><div class="center">Loading…</div></div>
   </section>
 
@@ -4137,7 +4138,75 @@ async function loadClasses(quiet) {
   clRows = (C.data || []).filter(c => c.kind !== 'clinic' && c.active).sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || (clMin(a.time) || 0) - (clMin(b.time) || 0));
   clEnr = E.data || []; clRsvp = R.data || [];
   clPriv = (L.data || []).filter(l => !['Cancelled','Dropped'].includes(l.status) && runsBetween(l, today));
-  renderClasses();
+  renderClasses(); rmLoad();
+}
+
+// ---- Friday RSVP "didn't go to everyone" banner (Dec 2026). Fri 8 AM → Sun: every Sunday-roster kid with an email
+// and no RSVP answer must have a Sent 'Friday RSVP email' this week; anyone missing is listed with a Send missing button
+// (class-rsvp {resend:true, skip:[unchecked ids]}). Same rules as class-rsvp's resend mode.
+let rmKids = [], rmOff = {}, rmBusy = false;
+function rmWindow() { const d = new Date(), w = d.getDay(); return (w === 5 && d.getHours() >= 8) || w === 6 || w === 0; }
+async function rmLoad() {
+  if (rmBusy) return;
+  if (!rfVal.on || !rmWindow()) { rmKids = []; return rmRender(); }
+  const ws = clWs(), sun = clRows.filter(c => c.day === 'Sunday').map(c => c.id);
+  const kids = clEnr.filter(e => sun.includes(e.schedule_id) && e.status !== 'Dropped' && e.status !== 'Waitlisted');
+  const ids = [...new Set(kids.map(k => k.student_id))];
+  if (!ids.length) { rmKids = []; return rmRender(); }
+  const [S, L] = await Promise.all([
+    sb.from('students').select('id,first_name,last_name,parent_email').in('id', ids),
+    sb.from('email_log').select('student_id,to_email,status,error,sent_at').eq('body', 'Friday RSVP email').gte('sent_at', ws).in('student_id', ids).order('sent_at')
+  ]);
+  if (S.error || L.error) return;
+  const stu = Object.fromEntries((S.data || []).map(x => [x.id, x])), log = L.data || [];
+  const okEm = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
+  let total = 0; const miss = [];
+  for (const id of ids) {
+    const k = kids.find(x => x.student_id === id), s = stu[id] || {};
+    if (clRsvp.some(r => r.student_id === id && sun.includes(r.schedule_id) && r.answer)) { total++; continue; }   // already answered
+    const to = String(s.parent_email || k.email || '').trim();
+    if (!okEm(to)) continue;   // no email on file — the function skips these too
+    total++;
+    const mine = log.filter(x => x.student_id === id);
+    if (mine.some(x => x.status === 'Sent')) continue;
+    const f = mine.filter(x => x.status === 'Failed').pop();
+    let why = 'Not sent yet';
+    if (f) why = /blocked login/i.test(f.error || '') ? 'Yahoo blocked login' : /554|delivery/i.test(f.error || '') ? 'Yahoo refused this address' : 'Failed: ' + String(f.error || '').slice(0, 60);
+    miss.push({ id, name: ((s.first_name || '') + ' ' + (s.last_name || '')).trim() || k.student_name || '', to, why });
+  }
+  rmKids = miss.sort((a, b) => a.name.localeCompare(b.name)); rmKids.total = total; rmRender();
+}
+function rmRender(msg) {
+  const el = $('rm_bar'); if (!el) return;
+  if (!rmKids.length || (msg && !rmBusy && rmKids.every(k => rmOff[k.id]))) { el.innerHTML = msg ? `<div class="card" style="background:#EAF3DE;border:1px solid #C0DD97;padding:12px"><b style="font-size:15px;color:#27500A">✓ RSVP email sent to everyone</b><div style="font-size:12px;color:#3B6D11;margin-top:2px">${esc(msg)}</div></div>` : ''; return; }
+  const n = rmKids.filter(k => !rmOff[k.id]).length, fri = new Date(clWs() + 'T00:00'); fri.setDate(fri.getDate() + 4);
+  el.innerHTML = `<div class="card" style="background:#FCEBEB;border:1px solid #F7C1C1;padding:12px">
+    <b style="font-size:15px;color:#791F1F">RSVP email didn't go to everyone this week</b>
+    <div style="font-size:12px;color:#A32D2D;margin:2px 0 10px">${fri.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} · sent ${rmKids.total - rmKids.length} of ${rmKids.total} · ${rmKids.length} missing</div>
+    <div style="background:#fff;border-radius:8px;overflow:hidden">${rmKids.map(k => `<label style="display:flex;gap:10px;align-items:center;padding:9px 10px;border-bottom:1px solid #f0f0f0;font-size:14px;color:var(--text)"><input type="checkbox" style="width:18px;height:18px;margin:0" ${rmOff[k.id] ? '' : 'checked'} ${rmBusy ? 'disabled' : ''} onchange="rmOff['${esc(k.id)}']=!this.checked;rmRender()"><span style="flex:1;min-width:0">${esc(k.name)}<small style="display:block;color:#888;font-size:11px">${esc(k.why)} · ${esc(k.to)}</small></span></label>`).join('')}</div>
+    <div style="font-size:12px;color:#A32D2D;margin:8px 0">Uncheck anyone you'll text instead. If Yahoo blocked the login, wait about 30 minutes before sending.</div>
+    <button class="btn" id="rm_go" style="background:#A32D2D" onclick="rmSend()" ${rmBusy ? 'disabled' : ''}>${rmBusy ? 'Sending…' : 'Send missing (' + n + ')'}</button>
+    <div id="rm_st" style="font-size:13px;color:#791F1F;margin-top:8px;text-align:center">${esc(msg || '')}</div></div>`;
+}
+async function rmSend() {
+  const go = rmKids.filter(k => !rmOff[k.id]), skip = rmKids.filter(k => rmOff[k.id]).map(k => k.id);
+  if (!go.length) return alert('Check at least one kid.');
+  if (!confirm('Send the RSVP email to ' + go.length + ' kid' + (go.length > 1 ? 's' : '') + '?\n\nKeep the app open until it says Done.')) return;
+  rmBusy = true; rmRender('Sending… keep the app open');
+  const start = new Date().toISOString(), ids = go.map(k => k.id);
+  const poll = setInterval(async () => {
+    const r = await sb.from('email_log').select('status').eq('body', 'Friday RSVP email').gte('sent_at', start).in('student_id', ids);
+    const st = $('rm_st'); if (st && r.data) st.textContent = 'Sent ' + r.data.filter(x => x.status === 'Sent').length + ' of ' + go.length + ' · keep the app open';
+  }, 3000);
+  const r = await sb.functions.invoke('class-rsvp', { body: { resend: true, skip } });
+  clearInterval(poll); rmBusy = false;
+  const o = ((r.data || {}).out || [])[0] || {};
+  await rmLoad();
+  const left = skip.length ? skip.map(id => (rmKids.find(k => k.id === id) || {}).name).filter(Boolean) : [];
+  if (r.error || o.error) return rmRender('Something went wrong: ' + ((r.error && r.error.message) || o.error) + '. Check the list above and try again later.');
+  if (o.blocked) return rmRender('Done · Yahoo blocked the login. Wait about 30 minutes, then tap Send missing again.');
+  if (rmKids.length && rmKids.every(k => rmOff[k.id])) return rmRender((o.sent || 0) + ' sent · left out: ' + left.join(', '));
+  rmRender(rmKids.length ? 'Done · ' + (o.sent || 0) + ' sent, ' + (o.failed || 0) + ' failed' : (o.sent || 0) + ' sent' + (left.length ? ' · left out: ' + left.join(', ') : ''));
 }
 
 function renderClasses() {
