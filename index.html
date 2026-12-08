@@ -1006,9 +1006,10 @@ function viaSet(id, k) { ss.set('sendVia', k); const c = $(id); c.dataset.v = k;
   c.querySelectorAll('button').forEach(b => { const on = b.dataset.k === k; b.style.background = on ? 'var(--mint)' : '#eef0f2'; b.style.color = on ? '#fff' : '#555'; }); }
 const viaGet = id => ($(id) || {}).dataset ? $(id).dataset.v || 'text' : 'text';
 const okMail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
-// Emails (Steve, Dec 2): 20 per send-email call = ONE Yahoo login each, 4s apart; 60s between groups so logins stay spread out.
+// Emails (Steve, Dec 8): 8 per send-email call = ONE Yahoo login each, 4s apart; 90s between groups. Yahoo rejects the 10th email on one login (554).
 // If a group stops (Yahoo error), the rest aren't tried: they're logged Failed so Resend picks them up later. No automatic re-login.
 // Live counter at the bottom of the screen: reads email_log for this batch every 3s.
+const EM_GROUP = 8, EM_WAIT = 90;   // emails per Yahoo login · seconds between groups
 async function sendEmails(messages, batch) {
   const out = { sent: 0, failed: 0, error: '' }, total = messages.length, since = new Date(Date.now() - 5000).toISOString();
   const bar = $('emBar'); let wait = 0, note = '';
@@ -1019,13 +1020,13 @@ async function sendEmails(messages, batch) {
   };
   bar.classList.remove('hidden'); await tick();
   const iv = setInterval(() => { if (wait > 0) wait -= 3; tick(); }, 3000);
-  for (let i = 0; i < total; i += 20) {
-    if (i) { wait = 60; await tick(); await new Promise(ok => setTimeout(ok, 60000)); wait = 0; }
-    const r = await sb.functions.invoke('send-email', { body: { messages: messages.slice(i, i + 20), batch } });
+  for (let i = 0; i < total; i += EM_GROUP) {
+    if (i) { wait = EM_WAIT; await tick(); await new Promise(ok => setTimeout(ok, EM_WAIT * 1000)); wait = 0; }
+    const r = await sb.functions.invoke('send-email', { body: { messages: messages.slice(i, i + EM_GROUP), batch } });
     if (r.error || (r.data && r.data.error)) { out.error = (r.data && r.data.error) || r.error.message; break; }
     out.sent += r.data.sent || 0; out.failed += r.data.failed || 0;
     if (r.data.stopped) {   // stop here; log the ones never tried so Resend finds them
-      const rest = messages.slice(i + 20);
+      const rest = messages.slice(i + EM_GROUP);
       if (rest.length) await sb.from('email_log').insert(rest.map(m => ({ gym_id: gymId, to_email: m.to || '(none)', student_id: m.student_id || null, family_name: m.family || null, subject: m.subject || '', body: m.text || '', status: 'Failed', error: r.data.stopped, batch })));
       out.failed += rest.length; out.error = r.data.stopped; break;
     }
