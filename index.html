@@ -237,6 +237,7 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
       </div>
     </div>
     <div id="openFail"></div>
+    <div id="opSent"></div>
     <div class="sec">Openings</div>
     <div class="card" style="padding:0;overflow:hidden" id="openList"><div class="center">Loading…</div></div>
     <div class="sec">Waitlist <span id="wlCount" style="font-weight:400;font-size:12px;color:#888"></span></div>
@@ -3649,6 +3650,36 @@ function renderOpen() {
   $('wlCount').textContent = wl.length ? wl.length + ' waiting' : ''; $('diCount').textContent = di.length ? di.length + ' drop-in' : '';
   $('wlList').innerHTML = wl.length ? wl.map(row).join('') : '<div class="center">No one on the waitlist</div>';
   $('diList').innerHTML = di.length ? di.map(row).join('') : '<div class="center">No drop-in families</div>';
+  opSentLoad();
+}
+// ===== Openings: "Sent this week" (Steve, Dec 8) — every Send opening is already saved in claim_links (one row per family per opening).
+// Box lists each opening this week: sent (when + how many families, tap for names) or ⚪ Not sent yet (yellow, with 📣 Send).
+// Send screen: families who already got an opening this week start UNticked with a grey "sent Mon" tag (tick them to send again).
+let opSent = [], opSentWk = '';
+async function opSentLoad() {
+  const wk = weekStartStr();
+  const q = await sb.from('claim_links').select('waitlist_id,student_name,day,time,created_at').eq('gym_id', gymId).eq('week_start', wk).order('created_at');
+  if (wk !== weekStartStr()) return;   // week changed while loading
+  opSent = q.data || []; opSentWk = wk; opSentDraw();
+}
+const opSentFor = (w, o) => opSent.filter(l => String(l.waitlist_id) === String(w.id) && l.day === o.day && l.time === o.time);
+const opWhen = t => { const d = new Date(t); return d.toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' }) + ' · ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
+function opSentDraw() {
+  const keys = new Map();
+  opSent.forEach(l => { const k = l.day + '|' + l.time; if (!keys.has(k)) keys.set(k, { day: l.day, time: l.time, ls: [] }); keys.get(k).ls.push(l); });
+  openSlots.forEach(o => { const k = o.day + '|' + o.time; if (!keys.has(k)) keys.set(k, { day: o.day, time: o.time, ls: [] }); });
+  const list = [...keys.values()].sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || timeVal(a.time) - timeVal(b.time));
+  if (!list.length) { $('opSent').innerHTML = ''; return; }
+  $('opSent').innerHTML = `<div class="sec">📣 Sent this week <span style="font-weight:400;font-size:12px;color:#888">tap to see families</span></div>
+    <div class="card" style="padding:0;overflow:hidden">` + list.map((x, n) => {
+      const d = weekDates().find(z => z.name === x.day), lbl = SHORT[x.day] + ' ' + (d ? d.label : '') + ' · ' + esc(x.time);
+      if (!x.ls.length) { const i = openSlots.findIndex(o => o.day === x.day && o.time === x.time);
+        return `<div class="arow" style="background:#FFF4D6"><div class="who"><b style="color:#7A5B00">${lbl}</b><small style="color:#7A5B00">New opening</small></div><span class="pill" style="background:#fff;color:#7A5B00;border:1px solid #F0D88C">⚪ Not sent yet</span>${i >= 0 ? `<button class="paybtn" onclick="openSendOpen(${i})">📣 Send</button>` : ''}</div>`; }
+      const fam = new Map(); x.ls.forEach(l => { if (!fam.has(String(l.waitlist_id))) fam.set(String(l.waitlist_id), l); });
+      const times = [...new Set(x.ls.map(l => opWhen(l.created_at)))];
+      return `<div class="arow" style="cursor:pointer" onclick="$('ops${n}').classList.toggle('hidden')"><div class="who"><b>${lbl}</b><small>Sent ${esc(times[0])}${times.length > 1 ? ' · again ' + esc(times.slice(1).join(', ')) : ''}</small></div><span class="pill">✓ ${fam.size} famil${fam.size === 1 ? 'y' : 'ies'}</span></div>
+        <div id="ops${n}" class="hidden" style="padding:0 12px 10px;background:#fff;border-bottom:1px solid #f0f0f0"><div class="mlist">${[...fam.values()].map(l => `<div>${esc(l.student_name || '—')} <small style="color:#888">${esc(opWhen(l.created_at).split(' · ')[0])}</small></div>`).join('')}</div></div>`;
+    }).join('') + '</div>';
 }
 function mkCopy() {
   const pick = new Set([...document.querySelectorAll('#mkPick input:checked')].map(x => x.value));
@@ -3731,14 +3762,14 @@ const soCan = w => w.parent_phone || okMail(w.parent_email);
 function openSendOpen(i) {
   const o = openSlots[i]; if (!o) return;
   soDays = new Set([i]); soEvery = false; soEdited = false; soShowAll = false; soLine = new Map(); soVTried = new Set(); $('so_vnote').textContent = '';
-  soPick = new Set(openLive.filter(w => soCan(w) && matchesSlot(w, o.day, o.time)).map(w => w.id));
+  soPick = new Set(openLive.filter(w => soCan(w) && matchesSlot(w, o.day, o.time) && !opSentFor(w, o).length).map(w => w.id));
   $('so_viaBox').innerHTML = viaHtml('so_via'); $('so_every').checked = false;
   $('so_res').textContent = ''; $('so_fail').innerHTML = ''; $('so_send').disabled = false; soRender(); $('soModal').classList.remove('hidden');
 }
 // Tap a day chip: add it (and tick its matching families) or remove it (at least one day stays)
 function soDay(i) {
   if (soDays.has(i)) { if (soDays.size === 1) return; soDays.delete(i); }
-  else { soDays.add(i); const o = openSlots[i]; openLive.forEach(w => { if (soCan(w) && matchesSlot(w, o.day, o.time)) soPick.add(w.id); }); }
+  else { soDays.add(i); const o = openSlots[i]; openLive.forEach(w => { if (soCan(w) && matchesSlot(w, o.day, o.time) && !opSentFor(w, o).length) soPick.add(w.id); }); }
   soRender();
 }
 function soDefMsg() {
@@ -3760,7 +3791,7 @@ function soRender() {
   $('so_all').style.display = soShowAll ? 'none' : '';
   $('so_list').innerHTML = rows.length ? rows.map(({ w, m }) => `<label class="arow" style="padding:6px 0;gap:8px;${soCan(w) ? '' : 'opacity:.5'}">
       <input type="checkbox" style="width:auto" ${soPick.has(w.id) ? 'checked' : ''} ${soCan(w) ? '' : 'disabled'} onchange="this.checked ? soPick.add('${esc(w.id)}') : soPick.delete('${esc(w.id)}'); soCount()">
-      <span style="flex:1">${esc(w.student_name)} <small style="color:#888">${esc(w.status)}</small></span>
+      <span style="flex:1">${esc(w.student_name)} <small style="color:#888">${esc(w.status)}</small>${(sx => sx.length ? ` <span class="tag" style="background:#eef0f2;color:#6b7680">sent ${esc(many ? sx.map(o => SHORT[o.day] + ' ' + o.time).join(', ') : new Date(opSentFor(w, sx[0])[0].created_at).toLocaleDateString([], { weekday: 'short' }))}</span>` : '')(s.filter(o => opSentFor(w, o).length))}</span>
       <span class="tag" style="${m.length ? 'background:#E1F5EE;color:#085041' : 'background:#eee;color:#888'}">${m.length ? (many ? 'matches ' + m.map(o => SHORT[o.day] + ' ' + o.time).join(', ') : 'match') : 'no match'}</span>
       <small style="color:#888">${[w.parent_phone && '📱', okMail(w.parent_email) && '✉️'].filter(Boolean).join(' ') || 'no phone/email'}</small></label>`
       + (vOn && w.parent_phone && soCan(w) ? `<div style="display:flex;gap:4px;align-items:center;margin:0 0 6px 28px"><small style="color:#888">Text from:</small><button type="button" ${cmChip(soLine.get(w.id) !== 'voice')} onclick="soTx(event,'${esc(w.id)}','cell')">📱 Cell</button><button type="button" ${cmChip(soLine.get(w.id) === 'voice', soVOk.get(w.id) === false)} onclick="soTx(event,'${esc(w.id)}','voice')">${soVChk.has(w.id) ? 'Checking…' : '☎️ Voice'}</button></div>`
@@ -3859,6 +3890,7 @@ async function sendOpening() {
   r.className = errs.length || failed ? 'msg err' : 'msg';
   r.textContent = '✓ Sent ' + sent + (failed ? ' · ' + failed + ' failed' : '') + (errs.length ? ' · ' + errs.join(' · ') : '') + (notes.length ? ' · ' + notes.join(' · ') : '') + ' — you\'ll get a text when someone claims it';
   if (emails.length) opFailCheck(stamp);
+  opSentLoad();
 }
 // ===== Openings: emails that didn't go out → notice + Resend button that unlocks 10 min after the send (Yahoo needs a break) =====
 const OP_WAIT = 10 * 60000;
