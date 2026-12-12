@@ -104,6 +104,10 @@
   .schip.off { background:#fff; color:#aaa; border:1px dashed #ccc; } .schip.add { background:#fff; color:#1c7a5a; border:1px dashed var(--mint); justify-content:center; align-items:center; }
   .schip small { font-size:11px; max-width:150px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .paid { font-size:11px; padding:3px 8px; border-radius:10px; background:#EAF3DE; color:#3B6D11; font-weight:600; } .btn.red { background:var(--danger); }
+  .cdcal { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; text-align:center; font-size:13px; }
+  .cdcal .h { color:var(--muted); font-size:11px; } .cdcal .d { padding:8px 0; border-radius:8px; color:#b0b7be; border:1.5px solid transparent; }
+  .cdcal .les { color:var(--text); border-color:var(--mint); cursor:pointer; font-weight:600; } .cdcal .on { background:#FEF3C7; border-color:#B45309; color:#92400E; }
+  .cdcal .gone { color:#B45309; text-decoration:line-through; }
 </style>
 <style>/* Button feedback: hover darker + small shadow, press in, short ring after a tap */
 button,.btn{transition:transform .08s,filter .12s,box-shadow .12s}
@@ -486,8 +490,8 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
       <div class="chk" style="margin:6px 0 0"><input type="checkbox" id="lm_movePartner" checked><label for="lm_movePartner" style="color:#185FA5">Also apply to partner</label></div></div>
     <div id="lm_scopeWrap">
       <label>Apply change to</label>
-      <select id="lm_scope" onchange="$('lm_startWrap').classList.toggle('hidden', this.value !== 'permanent')">
-        <option value="week">This week only</option><option value="permanent">Permanent (from start week forward)</option></select>
+      <select id="lm_scope" onchange="if (this.value === 'dates') { const sid = lmRow && lmRow.student_id; closeLesson(); if (sid) cdOpen(sid); return; } $('lm_startWrap').classList.toggle('hidden', this.value !== 'permanent')">
+        <option value="week">This week only</option><option value="permanent">Permanent (from start week forward)</option><option value="dates">Several dates… (comps, vacation)</option></select>
       <div id="lm_startWrap" class="hidden"><label>New schedule starts the week of</label><input type="date" id="lm_start">
         <div style="font-size:11px;color:#888;margin:-6px 0 10px">Earlier weeks are left alone.</div></div>
     </div>
@@ -679,6 +683,26 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
     <button class="btn" id="do_save" style="background:#E24B4A" onclick="doSave()" disabled>Cancel these days</button>
     <div style="border-top:1px solid #eee;margin-top:16px;padding-top:10px"><b style="font-size:14px">Coming up</b><div id="do_list"><div class="center">Loading…</div></div>
     <div style="font-size:12px;color:var(--muted);margin-top:6px">Remove = puts every lesson back.</div></div>
+  </div>
+</div>
+<!-- Cancel dates: one student, pick separate dates (comps, vacation) -->
+<div class="ovl hidden" id="cdModal" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="mdl">
+    <div class="mh"><b id="cd_title">Cancel dates</b><button class="x" onclick="$('cdModal').classList.add('hidden')">✕</button></div>
+    <div id="cd_sub" style="font-size:13px;color:var(--muted);margin:-4px 0 10px"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div class="wk"><button onclick="cdMonth(-1)">‹</button></div><b id="cd_mon" style="font-size:14px"></b><div class="wk"><button onclick="cdMonth(1)">›</button></div></div>
+    <div id="cd_cal" class="cdcal"></div>
+    <div style="font-size:12px;color:var(--muted);margin:8px 2px 12px">Green outline = lesson days. Tap to tick or untick.</div>
+    <div style="border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:12px">
+      <div style="font-size:13px;color:var(--muted);margin-bottom:4px">Or tick a whole stretch (vacation)</div>
+      <div style="display:flex;gap:6px;align-items:center"><input type="date" id="cd_from" style="margin:0"><input type="date" id="cd_to" style="margin:0"><div class="wk"><button onclick="cdRange()">Tick</button></div></div>
+    </div>
+    <label>Reason (shows on Schedule)</label><input id="cd_note" placeholder="Cheer comp">
+    <div id="cd_box" style="background:#FEF3C7;color:#92400E;border-radius:8px;padding:10px;font-size:13px;line-height:1.45;margin-bottom:10px">Tick a date to cancel.</div>
+    <button class="btn" id="cd_save" style="background:#E24B4A" onclick="cdSave()" disabled>Cancel these dates</button>
+    <div style="font-size:12px;color:var(--muted);margin:6px 2px 0">Not charged. Each date shows as 🏖 Away on the Schedule and opens in Openings.</div>
+    <div style="border-top:1px solid #eee;margin-top:16px;padding-top:10px"><b style="font-size:14px">Already cancelled</b><div id="cd_list"><div class="center">Loading…</div></div>
+    <div style="font-size:12px;color:var(--muted);margin-top:6px">Remove = puts that lesson back.</div></div>
   </div>
 </div>
 <!-- Edit payment: tap ✓ Paid → change amount / method / date, or remove -->
@@ -2392,6 +2416,7 @@ function renderSdTop(s) {
     if (s.parent_phone && owing.length) qa.push(`<button onclick="location.href=smsHref('${esc(s.parent_phone)}', sdRemindText())">📱 Payment reminder</button>`);
     qa.push(`<button onclick="sdAddClass()">🤸 + Add to a class</button>`);
     if (live.length) qa.push(`<button class="warn" onclick="sdCancelWeek()">✕ Cancel ${weekOffset === 0 ? 'this week' : 'that week'}</button>`);
+    if ((sd.lessons || []).some(l => !['Cancelled','Dropped'].includes(l.status) && (!l.end_date || l.end_date > ymd(new Date())))) qa.push(`<button class="warn" onclick="cdOpen('${esc(s.id)}')">✕ Cancel dates…</button>`);
     qa.push(`<button class="dang" onclick="sdStatus('Dropped')">Drop student</button>`);
   }
   if (s.parent_phone && (!gymSlug || gymSlug === 'fliplab')) qa.push(`<button onclick="sdViewPortal()">View as parent</button>`, `<button class="dang" onclick="sdResetCode()">Reset portal code</button>`);
@@ -2735,6 +2760,123 @@ async function doRemove(id) {
   ok(await sb.from('days_off').delete().eq('id', id));
   if (errs.length) alert(errs.join('\n'));
   doLoadList(); doPreview(); loadWeek(true);
+}
+
+// ================= CANCEL DATES (one student, separate dates: comps, vacation) =================
+// Each ticked date = a normal one-week Cancel exception (not late → not charged), tagged extra.cd = reason, extra.cd_date = the date.
+// A Move / price change that week is turned into a Cancel (extra.cd_prev = what it was). A one-week extra (Add) is set Deleted (extra.cd_drop).
+// Remove puts each one back.
+let cd = null;
+async function cdOpen(sid) {
+  const s = students.find(x => x.id === sid); if (!s) return;
+  const { data, error } = await sb.from('private_lessons').select('*').eq('student_id', sid).not('status', 'in', '("Cancelled","Dropped")');
+  if (error) return alert(error.message);
+  const today = ymd(new Date());
+  cd = { s, lessons: data || [], month: today.slice(0, 7), picked: new Map(), dates: {}, weeks: {} };
+  $('cd_title').textContent = 'Cancel dates · ' + s.first_name + ' ' + (s.last_name || '');
+  const run = cd.lessons.filter(l => !l.end_date || l.end_date > today);
+  $('cd_sub').textContent = run.length ? 'Weekly: ' + run.map(l => l.day + ' ' + l.time + (l.coach ? ' · ' + l.coach : '')).join(', ') : 'No weekly lesson right now';
+  $('cd_from').value = $('cd_to').value = ''; $('cd_note').value = '';
+  $('cdModal').classList.remove('hidden');
+  cdDrawSum(); cdDrawCal(); cdList();
+}
+// Fill cd.dates[date] = [{ p, ws, ex, gone }] for every week touching from..to (fetched once per week)
+async function cdGather(from, to) {
+  const need = []; for (let m = mondayOf(from); m <= to; m = addD(m, 7)) if (!cd.weeks[m]) need.push(m);
+  if (!need.length) return;
+  const { data, error } = await sb.from('schedule_exceptions').select('*').eq('student_id', cd.s.id).in('week_start', need).not('status', 'in', '("Deleted","Expired")');
+  if (error) throw error;
+  need.forEach(ws => {
+    cd.weeks[ws] = true;
+    const exs = data.filter(e => e.week_start === ws);
+    buildWeek(cd.lessons, exs, ws, addD(ws, 6)).forEach(p => {
+      if (p.student_id !== cd.s.id || p.exType === 'MoveOrigin') return;
+      const i = DAYS.indexOf(p.day); if (i < 0) return;
+      const date = addD(ws, i), aid = addExId(String(p.id));
+      const ex = aid ? exs.find(e => e.id === aid) : exs.find(e => e.lesson_id === p.id && e.type !== 'Add');
+      (cd.dates[date] = cd.dates[date] || []).push({ p, ws, ex, gone: p.status === 'Cancelled' });
+    });
+  });
+}
+function cdMonth(n) { const d = new Date(cd.month + '-01T12:00:00'); d.setMonth(d.getMonth() + n); cd.month = ymd(d).slice(0, 7); cdDrawCal(); }
+async function cdDrawCal() {
+  const first = cd.month + '-01', d0 = new Date(first + 'T12:00:00'), n = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate(), last = cd.month + '-' + String(n).padStart(2, '0'), mon = cd.month;
+  $('cd_mon').textContent = d0.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  $('cd_cal').innerHTML = '<div class="center" style="grid-column:1/-1">Loading…</div>';
+  try { await cdGather(first, last); } catch (e) { return $('cd_cal').innerHTML = '<div class="msg err" style="grid-column:1/-1">' + esc(e.message) + '</div>'; }
+  if (mon !== cd.month) return;
+  const today = ymd(new Date());
+  let h = ['M','T','W','T','F','S','S'].map(x => `<div class="h">${x}</div>`).join('') + '<div></div>'.repeat((d0.getDay() + 6) % 7);
+  for (let i = 1; i <= n; i++) {
+    const date = cd.month + '-' + String(i).padStart(2, '0'), its = cd.dates[date] || [], live = its.filter(x => !x.gone);
+    const cls = live.length && date >= today ? 'les' + (cd.picked.has(date) ? ' on' : '') : its.length ? 'gone' : '';
+    h += `<div class="d ${cls}"${cls.startsWith('les') ? ` onclick="cdTick('${date}')"` : ''}>${i}</div>`;
+  }
+  $('cd_cal').innerHTML = h;
+}
+function cdTick(date) {
+  if (cd.picked.has(date)) cd.picked.delete(date); else cd.picked.set(date, (cd.dates[date] || []).filter(x => !x.gone));
+  cdDrawCal(); cdDrawSum();
+}
+async function cdRange() {
+  const from = $('cd_from').value, to = $('cd_to').value, today = ymd(new Date());
+  if (!from || !to) return alert('Pick From and To.');
+  if (to < from) return alert('"To" is before "From".');
+  try { await cdGather(from, to); } catch (e) { return alert(e.message); }
+  Object.keys(cd.dates).forEach(date => { const live = cd.dates[date].filter(x => !x.gone); if (date >= from && date <= to && date >= today && live.length) cd.picked.set(date, live); });
+  cdDrawCal(); cdDrawSum();
+}
+function cdDrawSum() {
+  const ds = [...cd.picked.keys()].sort(), items = ds.flatMap(d => cd.picked.get(d).map(x => ({ d, x })));
+  $('cd_save').disabled = !items.length;
+  $('cd_box').innerHTML = items.length ? `<b>${items.length} lesson${items.length === 1 ? '' : 's'} will be cancelled:</b><br>` + items.map(({ d, x }) => niceD(d) + ' · ' + esc(x.p.time) + (x.p.exType === 'Add' ? ' (one-week extra)' : '')).join('<br>') : 'Tick a date to cancel.';
+}
+async function cdSave() {
+  const note = $('cd_note').value.trim(), why = note || 'Cancelled', now = new Date().toISOString(), errs = [];
+  const items = [...cd.picked.entries()].flatMap(([d, xs]) => xs.map(x => ({ d, ...x })));
+  if (!items.length) return;
+  const btn = $('cd_save'); btn.disabled = true; btn.textContent = 'Cancelling…';
+  const ins = [];
+  for (const { d, p, ws, ex } of items) {
+    const tag = { cd: why, cd_date: d };
+    if (p.exType === 'Add') {
+      if (!ex) continue;
+      const r = await sb.from('schedule_exceptions').update({ status: 'Deleted', extra: { ...(ex.extra || {}), ...tag, cd_drop: true } }).eq('id', ex.id); if (r.error) errs.push(r.error.message);
+    } else if (ex) {
+      const prev = { type: ex.type, new_day: ex.new_day, new_time: ex.new_time, new_coach: ex.new_coach, lesson_type: ex.lesson_type, notes: ex.notes, extra: ex.extra };
+      const r = await sb.from('schedule_exceptions').update({ type: 'Cancel', new_day: null, new_time: null, new_coach: null, notes: why, extra: { ...(ex.extra || {}), ...tag, cd_prev: prev } }).eq('id', ex.id); if (r.error) errs.push(r.error.message);
+    } else ins.push({ id: crypto.randomUUID(), gym_id: gymId, lesson_id: p.id, student_id: p.student_id, student_name: p.student_name, coach: p.coach,
+      base_day: p.bday, base_time: p.btime, week_start: ws, original_date: addD(ws, DAYS.indexOf(p.bday)), status: 'Active', type: 'Cancel', notes: why, created_at: now, extra: tag });
+  }
+  if (ins.length) { const r = await sb.from('schedule_exceptions').insert(ins); if (r.error) errs.push(r.error.message); }
+  btn.textContent = 'Cancel these dates';
+  if (errs.length) alert('Some changes failed:\n' + errs.join('\n'));
+  cdAfter();
+}
+async function cdList() {
+  const { data, error } = await sb.from('schedule_exceptions').select('*').eq('student_id', cd.s.id).gte('week_start', mondayOf(ymd(new Date())));
+  if (error) return $('cd_list').innerHTML = '<div class="msg err">' + esc(error.message) + '</div>';
+  const rows = data.filter(e => (e.extra || {}).cd && ((e.status === 'Active' && e.type === 'Cancel') || (e.status === 'Deleted' && e.extra.cd_drop))).sort((a, b) => a.extra.cd_date < b.extra.cd_date ? -1 : 1);
+  $('cd_list').innerHTML = rows.length ? rows.map(e => `<div class="stu" style="cursor:default"><div>${niceD(e.extra.cd_date)} · ${esc(e.extra.cd_drop ? e.new_time : (e.extra.cd_prev || {}).new_time || e.base_time)}<small>${esc(e.extra.cd)}</small></div><button class="paybtn" style="background:#eef0f2;color:#555" onclick="cdRemove('${esc(e.id)}')">Remove</button></div>`).join('')
+    : '<div class="center" style="padding:8px">None</div>';
+}
+async function cdRemove(id) {
+  const { data: e, error } = await sb.from('schedule_exceptions').select('*').eq('id', id).maybeSingle();
+  if (error || !e) return alert(error ? error.message : 'Not found');
+  const x = e.extra || {};
+  if (!confirm('Put ' + cd.s.first_name + ' back on ' + niceD(x.cd_date) + '?')) return;
+  const { cd: _a, cd_date: _b, cd_drop: _c, cd_prev: _d, ...rest } = x;
+  const r = x.cd_drop ? await sb.from('schedule_exceptions').update({ status: 'Active', extra: rest }).eq('id', id)
+    : x.cd_prev ? await sb.from('schedule_exceptions').update({ ...x.cd_prev, extra: x.cd_prev.extra || {} }).eq('id', id)
+    : await sb.from('schedule_exceptions').update({ status: 'Deleted' }).eq('id', id);
+  if (r.error) return alert(r.error.message);
+  cdAfter();
+}
+async function cdAfter() {
+  cd.picked = new Map(); cd.dates = {}; cd.weeks = {};
+  cdDrawSum(); cdDrawCal(); cdList();
+  await loadWeek(true);
+  if (sd && sd.s && sd.s.id === cd.s.id) renderSdTop(sd.s);
 }
 
 // ================= EDIT LESSON (port of 2.0 openMoveLesson / saveMoveLesson / cancelFromSchedule) =================
