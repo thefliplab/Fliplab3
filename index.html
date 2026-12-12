@@ -2504,8 +2504,8 @@ function renderDropin(el) {
         <div><label>From</label><input id="dw_from" type="time" value="15:00"></div>
       </div>
       <div class="row2">
-        <div><label>To <small style="font-weight:400;color:#888">(blank = and later)</small></label><input id="dw_to" type="time"></div>
-        <div></div>
+        <div><label>To</label><input id="dw_to" type="time"></div>
+        <div><label>&nbsp;</label><div class="chk" style="margin:8px 0 0"><input type="checkbox" id="dw_later" onchange="$('dw_to').disabled = this.checked; if (this.checked) $('dw_to').value = ''"><label for="dw_later">and later</label></div></div>
       </div>
       <div class="row2">
         <div><label>Starts <small style="font-weight:400;color:#888">(optional)</small></label><input id="dw_start" type="date"></div>
@@ -2525,8 +2525,10 @@ async function dwSet(up) {
 }
 async function dwAdd() {
   const w = sd.wl, v = k => $('dw_' + k).value, msg = t => { $('dwMsg').className = 'msg err'; $('dwMsg').textContent = t; };
-  const x = { day: v('day'), from: v('from'), to: v('to') || null, start: v('start') || null, end: v('end') || null };
+  const later = $('dw_later').checked;
+  const x = { day: v('day'), from: v('from'), to: later ? null : v('to') || null, start: v('start') || null, end: v('end') || null };
   if (!x.from) return msg('Pick a From time.');
+  if (!later && !x.to) return msg('Pick a To time, or tick "and later".');
   const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
   if (x.to && mins(x.to) - mins(x.from) < 30) return msg('The window has to be at least 30 minutes long so a lesson fits.');
   if (x.start && x.end && x.end < x.start) return msg('Ends is before Starts.');
