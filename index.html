@@ -282,7 +282,7 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
     <div class="card">
       <div class="aiOnly" style="display:flex;gap:6px;margin-bottom:6px"><input id="cm_idea" placeholder="✨ What do you want to say? e.g. gym closed Thu for Thanksgiving" style="flex:1;margin:0"><button class="paybtn" style="background:#EEEDFE;color:#3C3489;white-space:nowrap" onclick="cmAI('draft')">✨ Write it</button></div>
       <textarea id="cm_msg" rows="4" placeholder="Hi {parent}! …" oninput="cmLen()"></textarea>
-      <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin:4px 0"><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('shorter')">Shorter</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('friendlier')">Friendlier</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('professional')">More professional</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('onetext')">Fit in 1 text</button><small id="cm_len" style="margin-left:auto;color:#888"></small></div><div id="cm_ai" class="msg"></div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin:4px 0"><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('shorter')">Shorter</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('friendlier')">Friendlier</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('professional')">More professional</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" id="cm_one" onclick="cmAI('onetext')">Fit in 1 text</button><small id="cm_len" style="margin-left:auto;color:#888"></small></div><div id="cm_ai" class="msg"></div>
       <div id="cm_times" style="display:none;margin:6px 0"></div>
       <div id="cm_prev" class="hidden" style="background:#E1F5EE;color:#085041;border-radius:12px;padding:8px 10px;font-size:13px;margin:4px 0"></div>
       <small style="color:#888;display:block;margin:4px 0 8px">{parent} and {kid} fill in for each family (Reminder also has {time} and {day}). A family with two kids gets one text. <a href="#" onclick="cmSaveMsg();return false" style="color:#185FA5">Save this message</a> · <a href="#" onclick="cmDelSaved();return false" style="color:#A32D2D">Delete saved</a></small>
@@ -1028,7 +1028,7 @@ function prHidden() {
 const VIA = [['text', '📱 Text'], ['email', '✉️ Email'], ['both', '📱+✉️ Both']];
 function viaHtml(id) { const v = ss.get('sendVia', 'text');
   return `<div id="${id}" data-v="${v}" style="display:flex;gap:4px;margin:6px 0">${VIA.map(([k, n]) => `<button type="button" class="paybtn" data-k="${k}" style="${k === v ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="viaSet('${id}','${k}')">${n}</button>`).join('')}</div>`; }
-function viaSet(id, k) { ss.set('sendVia', k); const c = $(id); c.dataset.v = k; if (id === 'cm_via' && typeof cmDefaults === 'function') setTimeout(cmDefaults); if (id === 'so_via') setTimeout(soRender);
+function viaSet(id, k) { ss.set('sendVia', k); const c = $(id); c.dataset.v = k; if (id === 'cm_via' && typeof cmDefaults === 'function') { setTimeout(cmDefaults); setTimeout(cmLen); } if (id === 'so_via') setTimeout(soRender);
   c.querySelectorAll('button').forEach(b => { const on = b.dataset.k === k; b.style.background = on ? 'var(--mint)' : '#eef0f2'; b.style.color = on ? '#fff' : '#555'; }); }
 const viaGet = id => ($(id) || {}).dataset ? $(id).dataset.v || 'text' : 'text';
 const okMail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
@@ -1632,7 +1632,9 @@ function remPrev() {   // Reminder only: show the first checked family's text, f
 const cmFill = (tpl, f) => tpl.replace(/\{parent\}/g, (f.parent || '').split(' ')[0] || 'there').replace(/\{kid\}/g, f.kids.join(' and '))
   .replace(/\{time\}/g, cmTime(f)).replace(/\{day\}/g, remSel && cmAud === 'rem' ? remDayWord() : 'today');
 function cmVoiceToCell() { cmFams.forEach(f => { if (f.tx === 'voice') f.tx = 'cell'; }); cmRender(); }
-function cmLen() { setTimeout(cmCount); setTimeout(remPrev); const n = $('cm_msg').value.replace(/\{parent\}|\{kid\}|\{time\}|\{day\}/g, 'xxxxxxxx').length; $('cm_len').textContent = n ? n + ' chars · ' + (n <= 160 ? '1 text' : Math.ceil(n / 153) + ' texts') : ''; }
+// Dec 14: message box grows with the text; "Fit in 1 text" hides when sending Email only (AI then writes an email)
+function cmLen() { const t = $('cm_msg'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 640) + 'px'; if ($('cm_one')) $('cm_one').style.display = viaGet('cm_via') === 'email' ? 'none' : '';
+  setTimeout(cmCount); setTimeout(remPrev); const n = $('cm_msg').value.replace(/\{parent\}|\{kid\}|\{time\}|\{day\}/g, 'xxxxxxxx').length; $('cm_len').textContent = n ? n + ' chars · ' + (n <= 160 ? '1 text' : Math.ceil(n / 153) + ' texts') : ''; }
 let cmPrev = '';
 function cmUndo() { $('cm_msg').value = cmPrev; cmLen(); $('cm_ai').textContent = ''; }
 async function cmAI(mode) {
@@ -1641,7 +1643,7 @@ async function cmAI(mode) {
   if (mode === 'draft' ? !idea : !text) { m.textContent = mode === 'draft' ? 'Type what you want to say first.' : 'Write or draft a message first.'; return; }
   m.className = 'msg'; m.textContent = '✨ Writing…';
   const aud = CM_AUD.find(a => a[0] === cmAud)[1];
-  const res = await sb.functions.invoke('ai-write', { body: { mode, idea, text, audience: cmAud === 'rem' && remSel ? 'families with a private lesson on ' + remDate() + ' (this is a lesson reminder: use {kid}, {day} and {time} and keep them exactly as written)' : aud === 'Everyone active' ? 'all current families' : aud + ' families' } });
+  const res = await sb.functions.invoke('ai-write', { body: { mode, idea, text, audience: cmAud === 'rem' && remSel ? 'families with a private lesson on ' + remDate() + ' (this is a lesson reminder: use {kid}, {day} and {time} and keep them exactly as written)' : aud === 'Everyone active' ? 'all current families' : aud + ' families', email: viaGet('cm_via') === 'email' } });
   const err = (res.data && res.data.error) || (res.error && res.error.message);
   if (err || !res.data || !res.data.text) { m.className = 'msg err'; m.textContent = 'AI: ' + (err || 'no answer'); return; }
   cmPrev = $('cm_msg').value; $('cm_msg').value = res.data.text; cmLen();
