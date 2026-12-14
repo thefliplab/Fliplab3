@@ -2,22 +2,16 @@
 // verify_jwt OFF:
 //   { cron: true }  ← pg_cron Fridays 12:00 + 13:00 UTC. Only sends when it's Friday 8 AM in New York, the
 //                     gym's switch (gym_settings 'rsvp_friday' {on}) is ON, and it hasn't already sent this week.
-//   { test: true }  ← signed-in admin ("Send me a test"): one sample email to the gym's Yahoo address only.
+//   { test: true }  ← signed-in admin ("Send me a test"): one sample email to Steve's Yahoo address only.
 //   { resend: true } ← "send missing": same kids, but only those with no answer AND no Sent RSVP email this week
 //                     to the address now on file. Safe to run twice — nobody gets a second copy.
 //                     Optional skip: [student ids] leaves those kids out (e.g. a bad address).
-// v8 (Dec 4): can't crash on a Yahoo error. If an email fails, the connection is dropped, we wait 60s and log in
-// ONCE more. If anything fails after that (or Yahoo refuses the login), we stop logging in — every kid not yet
-// emailed is logged Failed ("Yahoo blocked login – use Send missing"), so nobody goes missing silently.
+// v11 (Dec 13): sends through Resend (same as send-email v13) instead of Yahoo. 0.6s apart; one failed email
+// doesn't stop the rest. 401/403 = key problem → stop, everyone not yet emailed is logged Failed.
 // Who gets it: kids enrolled (not Dropped/Waitlisted) in active weekly Sunday classes, with no answer yet this week.
 // Each kid gets a class_rsvp row (week_start = Monday) with a token; the buttons open <site_url>rsvp.html?t=..&a=yes|no.
-// Sends through Yahoo (same as send-email), logs email_log, then emails Steve a short summary.
+// Logs email_log, then emails Steve a short summary.
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
-
-// Safety net: denomailer logs in in the background; a refused login there must never crash the whole function.
-addEventListener("unhandledrejection", (e) => { e.preventDefault(); console.error("class-rsvp: background error", String((e as PromiseRejectionEvent).reason).slice(0, 300)); });
-addEventListener("error", (e) => { e.preventDefault(); console.error("class-rsvp: background error", String((e as ErrorEvent).message).slice(0, 300)); });
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
@@ -25,7 +19,8 @@ const okEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || "")
 const esc = (s: string) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const BRAND = "#4349C6", COACH = "Coach Steve";
-const BLOCKED = "Yahoo blocked login – use Send missing";
+const STEVE = "thefliplab@yahoo.com";   // test + summary go here
+const KEYBAD = "Email key problem – use Send missing";
 
 // New York calendar date/time parts
 function ny() {
@@ -55,8 +50,10 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const body = await req.json().catch(() => ({}));
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  const from = Deno.env.get("YAHOO_USER") || "thefliplab@yahoo.com", pw = Deno.env.get("YAHOO_APP_PASSWORD");
-  if (!pw) return json({ error: "Email isn't set up (YAHOO_APP_PASSWORD missing)" }, 500);
+  const key = Deno.env.get("RESEND_API_KEY");
+  if (!key) return json({ error: "Email isn't set up (RESEND_API_KEY missing)" }, 500);
+  const FROM = Deno.env.get("FLIPLAB_FROM") || "Coach Steve – Flip Lab <coachsteve@fliplabcoachsteve.com>";
+  const REPLY_TO = Deno.env.get("FLIPLAB_REPLY_TO") || "coachsteve@fliplabcoachsteve.com";
   const now = ny(), ws = mondayOf(now.ymd), sun = addDays(ws, 6), sunLabel = `${+sun.slice(5, 7)}/${+sun.slice(8, 10)}`;
 
   // Which gyms
@@ -69,34 +66,26 @@ Deno.serve(async (req) => {
     gyms = data;
   } else if (body.cron || body.resend) {
     if (body.cron && (now.wd !== "Fri" || now.hour !== 8)) return json({ skipped: "not Friday 8 AM in New York" });
-    const { data } = await db.from("gyms").select("id,name").eq("slug", "fliplab");   // sends from Steve's Yahoo → Flip Lab only
+    const { data } = await db.from("gyms").select("id,name").eq("slug", "fliplab");   // Flip Lab only
     gyms = data || [];
   } else return json({ error: "Nothing to do" }, 400);
 
-  // Yahoo connection. Login happens in the background; any error there is caught by the safety net above
-  // and shows up as a failed send here.
-  const connect = (): SMTPClient | null => {
-    try { return new SMTPClient({ connection: { hostname: "smtp.mail.yahoo.com", port: 465, tls: true, auth: { username: from, password: pw } } }); }
-    catch (e) { console.error("class-rsvp: connect failed", String(e).slice(0, 300)); return null; }
-  };
-  const drop = (c: SMTPClient | null) => { if (c) Promise.resolve().then(() => c.close()).catch(() => {}); };
-  let client = connect(), relogins = 0, blocked = !client;
-
-  // One email, max 20s. First failure: drop connection, wait 60s, log in once more.
-  // Any failure after that: stop logging in (blocked) so Yahoo doesn't lock us out.
+  // One email through Resend. 401/403 = key problem → stop all further sends.
+  let keyBad = false, lastAt = 0;
   const send = async (to: string, subject: string, html: string, text: string) => {
-    if (blocked || !client) { blocked = true; throw new Error(BLOCKED); }
-    let timer: number | undefined;
-    const p = client.send({ from: `Flip Lab <${from}>`, to, subject, content: text, html });
-    p.catch(() => {});   // a late error after a timeout mustn't crash the function
-    try {
-      await Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("Timed out after 20s")), 20000); })]);
-    } catch (e) {
-      drop(client); client = null;
-      if (relogins >= 1) blocked = true;
-      else { relogins++; await sleep(60000); client = connect(); if (!client) blocked = true; }
-      throw e;
-    } finally { clearTimeout(timer); }
+    if (keyBad) throw new Error(KEYBAD);
+    const wait = 600 - (Date.now() - lastAt); if (wait > 0) await sleep(wait);
+    lastAt = Date.now();
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: FROM, to: [to], reply_to: REPLY_TO, subject, html, text }),
+    });
+    if (!r.ok) {
+      const msg = (await r.text().catch(() => "")).slice(0, 250);
+      if (r.status === 401 || r.status === 403) keyBad = true;
+      throw new Error(`Resend ${r.status}: ${msg}`);
+    }
   };
 
   const out: Record<string, unknown>[] = [];
@@ -111,9 +100,9 @@ Deno.serve(async (req) => {
       if (body.test) {
         const c = (C || [])[0] || { class_name: "Sunday class", time: "10:30 AM" };
         try {
-          await send(from, `[TEST] Is Zoey coming Sunday ${sunLabel}?`, emailHtml(g.name, "Steve", "Zoey", sunLabel, c.time, site + "rsvp.html?t=TEST&a=yes", site + "rsvp.html?t=TEST&a=no", site + "portal.html"),
+          await send(STEVE, `[TEST] Is Zoey coming Sunday ${sunLabel}?`, emailHtml(g.name, "Steve", "Zoey", sunLabel, c.time, site + "rsvp.html?t=TEST&a=yes", site + "rsvp.html?t=TEST&a=no", site + "portal.html"),
             `TEST — this is what families get on Friday.\nWill Zoey be at Sunday's class on ${sunLabel} at ${c.time}?`);
-          out.push({ gym: g.name, test: true, to: from });
+          out.push({ gym: g.name, test: true, to: STEVE });
         } catch (e) { out.push({ gym: g.name, error: String((e as Error)?.message || e).slice(0, 300) }); }
         continue;
       }
@@ -154,27 +143,24 @@ Deno.serve(async (req) => {
         const subject = `Is ${first} coming Sunday ${sunLabel}?`;
         let ok = false, error: string | null = null;
         try {
-          if (!blocked && sent + failed > 0) await sleep(1500);
           await send(to, subject, emailHtml(g.name, parentFirst, first, sunLabel, c.time, `${site}rsvp.html?t=${t}&a=yes`, `${site}rsvp.html?t=${t}&a=no`, `${site}portal.html`),
             `Hi ${parentFirst},\nWill ${first} be at Sunday's class on ${sunLabel} at ${c.time}?\nYes: ${site}rsvp.html?t=${t}&a=yes\nCan't make it: ${site}rsvp.html?t=${t}&a=no\nOr reply in your parent portal: ${site}portal.html`);
           ok = true; sent++;
         } catch (e) { failed++; failedNames.push(name); error = String((e as Error)?.message || e).slice(0, 300); }
         await db.from("email_log").insert({ gym_id: g.id, to_email: to, student_id: k.student_id, family_name: name, subject, body: "Friday RSVP email", status: ok ? "Sent" : "Failed", error, batch });
       }
-      if (!blocked) {
+      if (!keyBad) {
         try {
-          await sleep(1500);
           const label = body.resend ? "Missing RSVP emails" : "Friday RSVP email";
-          await send(from, `${label}: ${sent} sent${failed ? `, ${failed} failed` : ""}`, `<div style="font-family:Arial,sans-serif;font-size:15px">Sunday ${sunLabel}: <b>${sent}</b> sent${failed ? `, <b>${failed}</b> failed` : ""}.${failedNames.length ? "<br><br><b>Failed:</b><br>" + failedNames.map(esc).join("<br>") : ""}${skipped.length ? "<br><br>Skipped:<br>" + skipped.map(esc).join("<br>") : ""}</div>`,
+          await send(STEVE, `${label}: ${sent} sent${failed ? `, ${failed} failed` : ""}`, `<div style="font-family:Arial,sans-serif;font-size:15px">Sunday ${sunLabel}: <b>${sent}</b> sent${failed ? `, <b>${failed}</b> failed` : ""}.${failedNames.length ? "<br><br><b>Failed:</b><br>" + failedNames.map(esc).join("<br>") : ""}${skipped.length ? "<br><br>Skipped:<br>" + skipped.map(esc).join("<br>") : ""}</div>`,
             `Sunday ${sunLabel}: ${sent} sent${failed ? `, ${failed} failed` : ""}.${failedNames.length ? "\nFailed:\n" + failedNames.join("\n") : ""}${skipped.length ? "\nSkipped:\n" + skipped.join("\n") : ""}`);
         } catch (_) { /* summary is best-effort */ }
       }
-      out.push({ gym: g.name, sent, failed, failedNames, skipped, blocked });
+      out.push({ gym: g.name, sent, failed, failedNames, skipped, keyBad });
     } catch (e) {
       console.error("class-rsvp: gym loop error", String(e).slice(0, 300));
       out.push({ gym: g.name, error: String((e as Error)?.message || e).slice(0, 300) });
     }
   }
-  drop(client);
   return json({ ok: true, week: ws, out });
 });
