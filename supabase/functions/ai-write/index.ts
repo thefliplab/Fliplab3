@@ -64,11 +64,14 @@ Deno.serve(async (req) => {
   }
   const today = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric", year: "numeric" });
   system += `\n\nToday is ${today}. When the coach names a day in words ("this Monday", "the Monday after next", "back the Monday after that"), work out the real date from today and write it like "Monday, Nov 16". That counts as a fact the coach gave you.`;
+  // Dec 14: Communicate sending Email only → write an email (longer, every detail) instead of a short text
+  if (b.email) system += `\n\nThis one is an EMAIL, not a text message, so it can be longer. Write a friendly email in short paragraphs with every detail the coach gives. No length limit, no subject line, no sign-off. Same voice, greeting and rules. Keep {link} exactly as written if it's there.`;
   const ask = ASK[b.mode];
   if (!ask || (b.mode === "draft" ? !b.idea : b.mode === "reply" ? !b.thread : !b.text)) return json({ error: "Nothing to work with" }, 400);
+  const q = b.email && b.mode !== "reply" ? ask(b).replace(/\btext\b/g, "email") : ask(b);
   const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 600, system, messages: [{ role: "user", content: ask(b).slice(0, 4000) }] }) });
+    body: JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: b.email ? 1500 : 600, system, messages: [{ role: "user", content: q.slice(0, 6000) }] }) });
   const out = await r.json().catch(() => ({}));
   if (!r.ok) return json({ error: out?.error?.message || "AI error " + r.status }, 502);
   return json({ text: (out.content || []).map((c: any) => c.text || "").join("").trim() });
