@@ -283,6 +283,7 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
       <div class="aiOnly" style="display:flex;gap:6px;margin-bottom:6px"><input id="cm_idea" placeholder="✨ What do you want to say? e.g. gym closed Thu for Thanksgiving" style="flex:1;margin:0"><button class="paybtn" style="background:#EEEDFE;color:#3C3489;white-space:nowrap" onclick="cmAI('draft')">✨ Write it</button></div>
       <textarea id="cm_msg" rows="4" placeholder="Hi {parent}! …" oninput="cmLen()"></textarea>
       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin:4px 0"><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('shorter')">Shorter</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('friendlier')">Friendlier</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('professional')">More professional</button><button class="paybtn aiOnly" style="background:#EEEDFE;color:#3C3489" onclick="cmAI('onetext')">Fit in 1 text</button><small id="cm_len" style="margin-left:auto;color:#888"></small></div><div id="cm_ai" class="msg"></div>
+      <div id="cm_times" style="display:none;margin:6px 0"></div>
       <div id="cm_prev" class="hidden" style="background:#E1F5EE;color:#085041;border-radius:12px;padding:8px 10px;font-size:13px;margin:4px 0"></div>
       <small style="color:#888;display:block;margin:4px 0 8px">{parent} and {kid} fill in for each family (Reminder also has {time} and {day}). A family with two kids gets one text. <a href="#" onclick="cmSaveMsg();return false" style="color:#185FA5">Save this message</a> · <a href="#" onclick="cmDelSaved();return false" style="color:#A32D2D">Delete saved</a></small>
       <input id="cm_subj" placeholder="Email subject (default: your gym name)" style="margin:0 0 4px">
@@ -1402,12 +1403,15 @@ async function skMAdd(lvId) {
   skMDone(await sb.from('skills').insert({ id: 'SK_' + Date.now(), gym_id: gymId, level_id: lvId, name: v, sort: max + 10, active: true, created_at: new Date().toISOString() }));
 }
 // ================= COMMUNICATE: text blasts to a group (dedup by parent phone, skip unsubscribed) =================
-const CM_AUD = [['rem','Reminder'],['active','Everyone active'],['off','Inactive'],['day','A day'],['class','A class'],['wl','Waitlist'],['di','Drop-In'],['pick','Pick kids']];
+// Steve Dec 14: Inactive / Waitlist / Drop-In taken off Communicate (Openings 📣 Send reaches waitlist + drop-ins)
+const CM_AUD = [['rem','Reminder'],['active','Everyone active'],['day','A day'],['class','A class'],['pick','Pick kids']];
 const REM_TPL = "Hi {parent}! Just a reminder of {kid}'s lesson {day} at {time}. See you then!";
 const remDate = () => new Date(remSel.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });   // "Mon, Nov 30"
 const remDayWord = () => { const t = new Date(); t.setHours(12, 0, 0, 0); const n = Math.round((new Date(remSel.date + 'T12:00:00') - t) / 864e5); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : remDate().replace(',', ''); };
+let cmDays = new Set(), cmWk = 0, cmOpenCache = {};   // A day: several days (Dec 14) · + Add open times week + cache
 let cmAud = 'active', cmData = null, cmFams = [], cmOn = new Set(), cmPicked = [], cmSaved = [], cmSkipped = 0;
 async function loadComm() {
+  cmOpenCache = {};
   const today = ymd(new Date());
   const [L, C, E, W, S, H] = await Promise.all([
     sb.from('private_lessons').select('student_id,day,start_date,end_date,status').not('status', 'in', '("Cancelled","Dropped")').or('end_date.is.null,end_date.gt.' + today),
@@ -1469,13 +1473,63 @@ function cmSetAud(a) {
   cmAud = a;
   $('cm_aud').innerHTML = CM_AUD.filter(([k]) => k !== 'rem' || remSel).map(([k, n]) => `<button class="paybtn" style="${k === a ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmSetAud('${k}')">${n}</button>`).join('');
   const days = [...new Set(cmData.L.map(l => l.day).concat(cmData.C.map(c => c.day)))].sort((x, y) => DAYS.indexOf(x) - DAYS.indexOf(y));
+  if (a === 'day' && !cmDays.size && days[0]) cmDays.add(days[0]);
   if (a === 'rem' && !$('cm_msg').value.trim()) { $('cm_msg').value = REM_TPL; if (typeof cmLen === 'function') cmLen(); }
   $('cm_sub').innerHTML = a === 'rem' ? `<div style="font-size:13px;color:#555">🔔 Private lessons on <b>${esc(remDate())}</b> · ${remSel.rows.length} lesson${remSel.rows.length === 1 ? '' : 's'} (classes not included). Fill-ins: {parent} {kid} {time} {day}</div>`
-    : a === 'day' ? `<select id="cm_day" onchange="cmBuild()">${days.map(d => `<option>${esc(d)}</option>`).join('')}</select>`
+    : a === 'day' ? `<div style="display:flex;flex-wrap:wrap;gap:6px">${days.map(d => `<button type="button" class="paybtn" style="${cmDays.has(d) ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmDay('${esc(d)}')">${esc(SHORT[d] || d)}</button>`).join('')}</div>`
     : a === 'class' ? `<select id="cm_cls" onchange="cmBuild()">${cmData.C.map(c => `<option value="${esc(c.id)}">${esc(c.class_name)} · ${esc(c.day)} ${esc(c.time)}</option>`).join('') || '<option value="">No classes</option>'}</select>`
     : a === 'pick' ? `<input id="cm_q" placeholder="Search a student to add" oninput="cmSearch()" autocomplete="off"><div id="cm_dd" class="card" style="padding:0;margin:4px 0 0"></div>` : '';
   cmBuild();
+  cmTimesBox();
 }
+// + Add open times (Dec 14): Everyone active / A day / Pick kids only. Open slots for the picked week (same rule as Openings:
+// season's slots, nobody live in it, not past, not a day off). Tap a time → "- Mon 12/21 4:00 PM" line added to the message; tap again → removed.
+const cmWeeks = () => { const t = new Date(); t.setHours(12, 0, 0, 0); t.setDate(t.getDate() + (t.getDay() === 0 ? -6 : 1 - t.getDay())); const w = ymd(t); return [0, 1, 2, 3].map(i => addD(w, i * 7)); };
+const cmTLabel = o => SHORT[o.day] + ' ' + (+o.date.slice(5, 7)) + '/' + (+o.date.slice(8, 10)) + ' ' + o.time;
+const cmHasLine = l => $('cm_msg').value.split('\n').some(x => x.trim() === '- ' + l);
+async function cmOpenFor(ws) {
+  if (cmOpenCache[ws]) return cmOpenCache[ws];
+  const we = addD(ws, 6);
+  const [L, X, S, DO] = await Promise.all([
+    sb.from('private_lessons').select('*').not('status', 'in', '("Cancelled","Dropped")'),
+    sb.from('schedule_exceptions').select('*').eq('week_start', ws).not('status', 'in', '("Deleted","Expired")'),
+    sb.from('available_slots').select('*').eq('active', true),
+    sb.from('days_off').select('*').gte('end_date', ws).lte('start_date', we)]);
+  const err = L.error || X.error || S.error || DO.error; if (err) throw err;
+  const se = seasonFor(ws), live = buildWeek(L.data, X.data, ws, we).filter(p => p.status !== 'Cancelled'), seen = new Set(), now = new Date();
+  const dt = day => addD(ws, DAYS.indexOf(day));
+  const off = (date, coach) => (DO.data || []).some(o => date >= o.start_date && date <= o.end_date && doCoachOk(o.coach, coach));
+  const taken = s => live.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === 'TBD' || !s.coach || p.coach === s.coach));
+  const past = s => { const t = new Date(dt(s.day) + 'T00:00:00'); t.setMinutes(timeVal(s.time)); return t < now; };
+  return cmOpenCache[ws] = S.data.filter(sl => !se || slotSeason(sl) === se.id)
+    .filter(s => { const k = s.day + '|' + s.time; if (seen.has(k) || past(s) || taken(s) || off(dt(s.day), s.coach)) return false; seen.add(k); return true; })
+    .sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || timeVal(a.time) - timeVal(b.time))
+    .map(s => ({ day: s.day, time: s.time, date: dt(s.day) }));
+}
+function cmTimesBox() {
+  const box = $('cm_times'), on = ['active', 'day', 'pick'].includes(cmAud);
+  box.style.display = on ? '' : 'none'; if (!on) return;
+  box.innerHTML = `<div style="font-size:13px;font-weight:600;margin-bottom:4px">+ Add open times</div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${cmWeeks().map((w, i) => `<button type="button" class="paybtn" style="${i === cmWk ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmWk=${i};cmTimesBox()">${i ? 'Week of ' + (+w.slice(5, 7)) + '/' + (+w.slice(8, 10)) : 'This week'}</button>`).join('')}</div>
+    <div id="cm_tslots" style="display:flex;flex-wrap:wrap;gap:4px"></div>
+    <small style="color:#888;display:block;margin-top:4px">Tap a time to add it to the message. Tap again to take it out.</small>`;
+  cmTimesLoad();
+}
+async function cmTimesLoad() {
+  const ws = cmWeeks()[cmWk], el = $('cm_tslots'); if (!el) return;
+  if (!cmOpenCache[ws]) el.innerHTML = '<small style="color:#888">Loading…</small>';
+  try {
+    const s = await cmOpenFor(ws); if (cmWeeks()[cmWk] !== ws || !$('cm_tslots')) return;
+    $('cm_tslots').innerHTML = s.length ? s.map(o => { const l = cmTLabel(o); return `<button type="button" class="paybtn" style="${cmHasLine(l) ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmAddTime('${esc(l)}')">${esc(l)}</button>`; }).join('') : '<small style="color:#888">No open times that week.</small>';
+  } catch (e) { el.innerHTML = '<div class="msg err">' + esc(e.message) + '</div>'; }
+}
+function cmAddTime(l) {
+  const m = $('cm_msg');
+  m.value = cmHasLine(l) ? m.value.split('\n').filter(x => x.trim() !== '- ' + l).join('\n') : (m.value.trim() ? m.value.replace(/\s+$/, '') + '\n' : '') + '- ' + l;
+  cmLen(); cmTimesLoad();
+}
+// A day: tap a day to add it or take it out (at least one stays on)
+function cmDay(d) { if (cmDays.has(d)) { if (cmDays.size > 1) cmDays.delete(d); } else cmDays.add(d); cmSetAud('day'); }
 function cmSearch() {
   const q = $('cm_q').value.trim().toLowerCase();
   $('cm_dd').innerHTML = q ? students.filter(s => ((s.first_name || '') + ' ' + (s.last_name || '')).toLowerCase().includes(q) && !cmPicked.includes(s.id)).slice(0, 6)
@@ -1489,8 +1543,8 @@ function cmBuild() {
   if (cmAud === 'rem') remSel.rows.forEach(p => { const n = kids.length; fromStu(p.student_id); if (kids[n]) kids[n].time = p.time; });
   else if (cmAud === 'active') students.filter(s => isOn(s) && (grp.priv.has(s.id) || grp.cls.has(s.id))).forEach(s => fromStu(s.id));
   else if (cmAud === 'off') students.filter(s => !isOn(s)).forEach(s => fromStu(s.id));
-  else if (cmAud === 'day') { const day = $('cm_day') && $('cm_day').value, cls = new Set(d.C.filter(c => c.day === day).map(c => c.id));
-    new Set(d.L.filter(l => l.day === day).map(l => l.student_id).concat(d.E.filter(e => cls.has(e.schedule_id)).map(e => e.student_id))).forEach(fromStu); }
+  else if (cmAud === 'day') { const cls = new Set(d.C.filter(c => cmDays.has(c.day)).map(c => c.id));
+    new Set(d.L.filter(l => cmDays.has(l.day)).map(l => l.student_id).concat(d.E.filter(e => cls.has(e.schedule_id)).map(e => e.student_id))).forEach(fromStu); }
   else if (cmAud === 'class') { const id = $('cm_cls') && $('cm_cls').value; new Set(d.E.filter(e => e.schedule_id === id).map(e => e.student_id)).forEach(fromStu); }
   else if (cmAud === 'wl') d.W.filter(w => w.status !== 'Drop-In').forEach(fromWl);
   else if (cmAud === 'di') d.W.filter(w => w.status === 'Drop-In').forEach(fromWl);
@@ -1605,7 +1659,7 @@ async function cmSend() {
   r.className = 'msg err';
   if (!tpl) return r.textContent = 'Type a message.';
   if (!picks.length) return r.textContent = 'Pick at least one family.';
-  const label = CM_AUD.find(a => a[0] === cmAud)[1].replace('Reminder', remSel ? 'Reminder ' + remDate() : 'Reminder').replace('A day', ($('cm_day') || {}).value || 'Day').replace('A class', ($('cm_cls') && $('cm_cls').selectedOptions[0] ? $('cm_cls').selectedOptions[0].text.split(' · ')[0] : 'Class'));
+  const label = CM_AUD.find(a => a[0] === cmAud)[1].replace('Reminder', remSel ? 'Reminder ' + remDate() : 'Reminder').replace('A day', DAYS.filter(x => cmDays.has(x)).map(x => SHORT[x]).join(' + ') || 'Day').replace('A class', ($('cm_cls') && $('cm_cls').selectedOptions[0] ? $('cm_cls').selectedOptions[0].text.split(' · ')[0] : 'Class'));
   const fill = f => cmFill(tpl, f);
   let tl = picks.filter(f => f.phone && f.tx !== 'off'), el = picks.filter(f => f.email && f.em);
   if (test) { tl = tl.slice(0, 3); el = el.slice(0, 3); }
