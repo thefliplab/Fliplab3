@@ -365,7 +365,7 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
     <div id="sdTop"></div>
     <div class="stabs" id="sdTabs">
       <button data-t="profile" onclick="sdTab('profile')">Profile</button><button data-t="schedule" onclick="sdTab('schedule')">Schedule</button>
-      <button data-t="payments" onclick="sdTab('payments')">Payments</button><button data-t="attendance" onclick="sdTab('attendance')">Attendance</button><button data-t="skills" onclick="sdTab('skills')">Skills</button>
+      <button data-t="payments" onclick="sdTab('payments')">Payments</button><button data-t="attendance" onclick="sdTab('attendance')">Attendance</button><button data-t="skills" onclick="sdTab('skills')">Skills</button><button data-t="dropin" id="sdTabDropin" class="hidden" onclick="sdTab('dropin')">🎯 Drop-in times</button>
     </div>
     <div id="sdPanel" class="hidden"></div>
     <div class="card" id="sdProfile">
@@ -2322,6 +2322,7 @@ function openEdit(id) {
   $('newHdr').classList.toggle('hidden', !!id); $('sdTabs').classList.toggle('hidden', !id); $('sdTop').innerHTML = '';
   show('editView'); window.scrollTo(0, 0);
   if (id) { ss.set('tab', 'student'); ss.set('student', id); }
+  $('sdTabDropin').classList.add('hidden');
   sdTab('profile');
   if (id) loadStudentDetail(s);
 }
@@ -2351,6 +2352,7 @@ async function saveStudent() {
     waitlist.filter(w => w.student_id === editingId).forEach(w => Object.assign(w, up));
   }
   await loadStudents();
+  if (editingId && sd && sd.s && sd.s.id === editingId) await sdWlLoad(editingId);
   if (editingId) { $('editMsg').className = 'msg'; $('editMsg').textContent = '✓ Saved'; const s = students.find(x => x.id === editingId); if (s) renderSdTop(s); }
   else go('students');
 }
@@ -2394,6 +2396,7 @@ async function loadStudentDetail(s) {
   A.data.filter(a => a.week_start === ws && !have.has(a.id)).forEach(a => weekAtt.push(a));
   P.data.filter(x => x.week_start === ws && !haveP.has(x.id)).forEach(x => weekPay.push(x));
   sd = { s, lessons: L.data, pays: P.data, att: A.data, cls: E.data, clsAtt: CA.data };
+  await sdWlLoad(s.id);
   renderSdTop(s);
   const t = (document.querySelector('#sdTabs button.on') || {}).dataset; if (t && t.t !== 'profile') renderSdPanel(t.t);
 }
@@ -2470,12 +2473,77 @@ async function sdStatus(st) {
   const res = await sb.from('students').update({ status: st, active: !OFF.includes(st) }).eq('id', s.id);
   if (res.error) return alert(res.error.message);
   const e = await syncWaitlist(s, st); if (e) alert('Status saved, but the waitlist list did not update: ' + e);
-  s.status = st; $('f_status').value = st; renderSdTop(s); loadStudents();
+  s.status = st; $('f_status').value = st; renderSdTop(s); loadStudents(); sdWlLoad(s.id);
 }
+// ================= DROP-IN TIMES (waitlist.avail_windows + match_on) =================
+// A window = { day:'Mon', from:'15:15', to:'16:00' or null (= and later), start:'YYYY-MM-DD' or null, end: same }
+const DW_DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+const dwDate = d => d ? new Date(d + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+const dwLine = x => to12(x.from) + (x.to ? ' – ' + to12(x.to) : ' and later') + (x.start || x.end ? ` <span style="color:#888">${x.start ? '· from ' + dwDate(x.start) : ''}${x.end ? ' · until ' + dwDate(x.end) : ''}</span>` : '');
+async function sdWlLoad(id) {   // the student's open waitlist / drop-in entry (tab shows only when they have one)
+  const r = await sb.from('waitlist').select('*').eq('student_id', id).in('status', ['Waiting','Waitlist','Drop-In']).order('signup_date', { ascending: false }).limit(1);
+  if (!sd || !sd.s || sd.s.id !== id) return;
+  sd.wl = (r.data || [])[0] || null;
+  $('sdTabDropin').classList.toggle('hidden', !sd.wl);
+  const on = document.querySelector('#sdTabs button.on');
+  if (on && on.dataset.t === 'dropin') { if (sd.wl) renderSdPanel('dropin'); else sdTab('profile'); }
+}
+function renderDropin(el) {
+  const w = sd.wl, wins = w.avail_windows || [], first = (sd.s.first_name || 'this kid');
+  el.innerHTML = `<div class="card">
+    <div class="sec" style="margin-top:0">${esc(sd.s.first_name || '')} ${esc(sd.s.last_name || '')} · Drop-in times <span class="pill">${esc(w.status === 'Drop-In' ? 'Drop-In' : 'Waitlist')}</span></div>
+    <div class="chk" style="margin-bottom:2px"><input type="checkbox" id="dw_on" ${w.match_on ? 'checked' : ''} onchange="dwSet({ match_on: this.checked })"><label for="dw_on"><b>🎯 Match to openings</b></label></div>
+    <small style="color:#888;display:block;margin:0 0 10px 26px">When a lesson is cancelled, tell me if ${esc(first)} fits the open spot.</small>
+    <div class="chk"><input type="checkbox" id="dw_any" ${w.open_to_anything ? 'checked' : ''} onchange="dwSet({ open_to_anything: this.checked })"><label for="dw_any">Open to any time</label></div>
+    <div class="sec">Time windows</div>
+    ${wins.length ? `<div style="display:grid;grid-template-columns:44px 1fr 28px;gap:8px;align-items:center;font-size:14px">${wins.map((x, i) => `<b>${esc(x.day)}</b><span>${dwLine(x)}</span><button class="x" style="border:0;background:none;color:#999;font-size:16px;padding:0" aria-label="Remove" onclick="dwDel(${i})">✕</button>`).join('')}</div>`
+      : `<div style="font-size:13px;color:#888">No time windows yet.${w.open_to_anything ? '' : (w.preferred_days || w.preferred_times) ? ' Their sign-up times are used: ' + esc([w.preferred_days, w.preferred_times].filter(Boolean).join(' ')) : ''}</div>`}
+    <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10px">
+      <div class="row2">
+        <div><label>Day</label><select id="dw_day">${DW_DAYS.map(d => `<option>${d}</option>`).join('')}</select></div>
+        <div><label>From</label><input id="dw_from" type="time" value="15:00"></div>
+      </div>
+      <div class="row2">
+        <div><label>To</label><input id="dw_to" type="time"></div>
+        <div><label>&nbsp;</label><div class="chk" style="margin:8px 0 0"><input type="checkbox" id="dw_later" onchange="$('dw_to').disabled = this.checked; if (this.checked) $('dw_to').value = ''"><label for="dw_later">and later</label></div></div>
+      </div>
+      <div class="row2">
+        <div><label>Starts <small style="font-weight:400;color:#888">(optional)</small></label><input id="dw_start" type="date"></div>
+        <div><label>Ends <small style="font-weight:400;color:#888">(optional)</small></label><input id="dw_end" type="date"></div>
+      </div>
+      <button class="btn" onclick="dwAdd()">+ Add time window</button>
+      <div id="dwMsg" class="msg"></div>
+    </div>
+  </div>`;
+}
+async function dwSet(up) {
+  const w = sd.wl; if (!w) return;
+  const r = await sb.from('waitlist').update(up).eq('id', w.id);
+  if (r.error) { renderSdPanel('dropin'); $('dwMsg').className = 'msg err'; $('dwMsg').textContent = r.error.message; return false; }
+  Object.assign(w, up); (waitlist || []).filter(x => x.id === w.id).forEach(x => Object.assign(x, up));
+  renderSdPanel('dropin'); return true;
+}
+async function dwAdd() {
+  const w = sd.wl, v = k => $('dw_' + k).value, msg = t => { $('dwMsg').className = 'msg err'; $('dwMsg').textContent = t; };
+  const later = $('dw_later').checked;
+  const x = { day: v('day'), from: v('from'), to: later ? null : v('to') || null, start: v('start') || null, end: v('end') || null };
+  if (!x.from) return msg('Pick a From time.');
+  if (!later && !x.to) return msg('Pick a To time, or tick "and later".');
+  const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+  if (x.to && mins(x.to) - mins(x.from) < 30) return msg('The window has to be at least 30 minutes long so a lesson fits.');
+  if (x.start && x.end && x.end < x.start) return msg('Ends is before Starts.');
+  const wins = (w.avail_windows || []).concat([x]).sort((a, b) => DW_DAYS.indexOf(a.day) - DW_DAYS.indexOf(b.day) || a.from.localeCompare(b.from) || String(a.start || '').localeCompare(String(b.start || '')));
+  const up = { avail_windows: wins };
+  if (!(w.avail_windows || []).length) { up.match_on = true; up.open_to_anything = false; }   // first window: turn matching on, exact times replace "open to any"
+  if (await dwSet(up)) { $('dwMsg').className = 'msg'; $('dwMsg').textContent = '✓ Added ' + x.day + ' ' + to12(x.from) + (x.to ? '–' + to12(x.to) : ' and later'); }
+}
+function dwDel(i) { const wins = (sd.wl.avail_windows || []).slice(); wins.splice(i, 1); dwSet({ avail_windows: wins }); }
+
 function renderSdPanel(t) {
   const el = $('sdPanel');
   if (t === 'skills') { el.innerHTML = '<div class="card center">Loading…</div>'; skFull(sd.s); return; }
   if (!sd || sd.loading) { el.innerHTML = '<div class="card center">Loading…</div>'; return; }
+  if (t === 'dropin') { if (sd.wl) renderDropin(el); else el.innerHTML = '<div class="card center">Not on the waitlist or drop-in list.</div>'; return; }
   const row = (a, b, c) => `<div class="arow"><div class="who">${a}</div>${b || ''}${c || ''}</div>`;
   if (t === 'schedule') {
     const live = sd.lessons.filter(liveLesson), past = sd.lessons.filter(l => !liveLesson(l));
@@ -2607,7 +2675,7 @@ function renderWeek() {
   const mine = slot => slot.coach && (!mc || slot.coach === mc);
   const mTag = n => n ? `<span class="tag" style="background:#E6F1FB;color:#185FA5;cursor:pointer" onclick="event.stopPropagation();go('openings')">${n} match${n === 1 ? '' : 'es'} ›</span>` : '';
   const openRow = (d, slot) => { if (mine(slot)) fill[d.name].open++; const n = wlOn.filter(w => w.status !== 'Drop-In' && matchesSlot(w, d.name, slot.time)).length;
-    return `<div class="srow open tap${slot.summer ? ' summer' : ''}" onclick="openAdd('${d.name}','${esc(slot.time)}','${esc(slot.coach)}')"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag ${slot.summer ? 't-summer' : 't-open'}">${slot.summer ? '☀️ Summer Open' : 'Open'}</span>${mTag(n)}</div><div class="co" style="color:#bbb">${esc(slot.coach)}</div></div>`; };
+    return `<div class="srow open tap${slot.summer ? ' summer' : ''}" onclick="openAdd('${d.name}','${esc(slot.time)}','${esc(slot.coach)}')"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag ${slot.summer ? 't-summer' : 't-open'}">${slot.summer ? '☀️ Summer Open' : 'Open'}</span>${mTag(n)}${fitLine(wlOn, d.name, slot.time, 'Fits')}</div><div class="co" style="color:#bbb">${esc(slot.coach)}</div></div>`; };
   const oc = p => p.coach && mc && p.coach !== mc ? ' oc' : '';  // another coach's lesson → pink row
   const row = (p, showTime) => `<div class="srow tap${oc(p)}" onclick="openLesson('${esc(p.id)}')"><div class="tm">${showTime ? esc(p.time) : ''}</div><div class="nm"><b>${esc(p.student_name)}</b>${pills(p)}${covering(p)}</div>${p.student_id ? `<span class="skq" onclick="event.stopPropagation();skFromRow('${esc(p.id)}')">Skills</span>` : ''}<div class="co">${esc(p.coach || 'TBD')}</div></div>`;
   // One-week fill sitting in a slot whose regular is Away → "covering for <name>"
@@ -2645,7 +2713,7 @@ function renderWeek() {
         const sOff = offOn(ymd(d.date), slot.coach);
         if (sOff) { if (mine(slot)) fill[d.name].total--; html += `<div class="srow" style="background:#FAFAF7"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">Day off</span>${away ? `<b style="color:#999;text-decoration:line-through">${esc(away.student_name)}</b>` : ''}</div><div class="co">${esc((away && away.coach) || slot.coach)}</div></div>`; return; }
         if (away && mine(slot)) fill[d.name].away++;
-        if (away) html += `<div class="srow away tap" onclick="openAway('${esc(away.id)}')"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">🏖 Away</span><b style="color:#92400E">${esc(away.student_name)}</b><i style="font-size:11px;color:#B45309">out this week</i>${mTag(wlOn.filter(w => matchesSlot(w, d.name, slot.time)).length)}</div><div class="co">${esc(away.coach || slot.coach)}</div></div>`;
+        if (away) html += `<div class="srow away tap" onclick="openAway('${esc(away.id)}')"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">🏖 Away</span><b style="color:#92400E">${esc(away.student_name)}</b><i style="font-size:11px;color:#B45309">out this week</i>${mTag(wlOn.filter(w => matchesSlot(w, d.name, slot.time)).length)}${fitLine(wlOn, d.name, slot.time, 'Fits')}</div><div class="co">${esc(away.coach || slot.coach)}</div></div>`;
         else html += openRow(d, slot);
       }
     });
@@ -3733,8 +3801,25 @@ const slotPast = (day, time) => { const d = dateFor(day); if (!d) return false; 
 const ageOf = dob => { if (!dob) return ''; const b = new Date(dob + 'T00:00:00'), n = new Date(); let a = n.getFullYear() - b.getFullYear(); if (n < new Date(n.getFullYear(), b.getMonth(), b.getDate())) a--; return a; };
 const smsHref = (phone, body) => 'sms:' + String(phone || '').replace(/\D/g, '') + (body ? '?body=' + encodeURIComponent(body) : '');
 // Same rule as 2.0 countWaitlistMatchesForSlot_: open-to-anything, or preferred day + time listed; skip unsubscribed
+// Drop-in match (Dec 12): matching ON + exact windows → the full 30-min lesson must sit inside a window on that day, within its Start/End dates.
+// Window = { day:'Mon'..'Sun', from:'15:15', to:'16:00' | null (= and later), start:'YYYY-MM-DD'|null, end|null }
+const hasWins = w => !!(w && w.match_on && (w.avail_windows || []).length);
+const hm = t => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+function fitsSlot(w, day, time) {
+  const date = dateFor(day), t = timeVal(time);
+  return (w.avail_windows || []).some(x => x.day === SHORT[day]
+    && (!x.start || !date || date >= x.start) && (!x.end || !date || date <= x.end)
+    && t >= hm(x.from) && (x.to == null || t + 30 <= hm(x.to)));
+}
+// 🎯 kids for a spot: matching turned ON and they fit (windows, or sign-up times / open to anything when no windows)
+const fitKids = (list, day, time) => list.filter(w => w.match_on && matchesSlot(w, day, time));
+const fitText = (w, day, time) => { const d = weekDates().find(x => x.name === day);
+  return 'Hi' + (w.parent_name ? ' ' + w.parent_name.split(' ')[0] : '') + '! A spot opened up ' + day + ' ' + (d ? d.label + ' ' : '') + 'at ' + time + ' for ' + (w.student_name || '').split(' ')[0] + '. Want it?'; };
+const fitLine = (list, day, time, lbl) => { const f = fitKids(list, day, time); if (!f.length) return '';
+  return `<div style="font-size:12px;color:#185FA5;margin-top:4px;flex-basis:100%">🎯 ${lbl}: ` + f.map(w => `<b>${esc((w.student_name || '').split(' ')[0])}</b>${lbl.length > 5 ? ` <small style="color:#888">(${esc(w.status)})</small>` : ''} ${w.parent_phone ? `<a href="${smsHref(w.parent_phone, fitText(w, day, time))}" onclick="event.stopPropagation()" style="text-decoration:none">💬${lbl.length > 5 ? ' Text' : ''}</a>` : ''}`).join(' · ') + '</div>'; };
 const matchesSlot = (w, day, time) => {
   if ((w.extra || {}).Unsubscribed === 'Yes') return false;
+  if (hasWins(w)) return fitsSlot(w, day, time);
   if (w.open_to_anything) return true;
   return String(w.preferred_days || '').toLowerCase().includes(day.toLowerCase()) && String(w.preferred_times || '').includes(time);
 };
@@ -3760,6 +3845,7 @@ function renderOpen() {
       <button class="mbtn ${m.length ? 'on' : 'off'}" onclick="openSendOpen(${i})">${m.length ? '✓ ' + m.length + ' match' + (m.length === 1 ? '' : 'es') : 'No matches'}</button>
       <button class="paybtn" style="background:var(--mint-soft);color:#1c7a5a" onclick="openAdd('${o.day}','${esc(o.time)}','${esc(o.coach || '')}',{scope:'week'})">Book Student</button>
       <button class="paybtn" onclick="openSendOpen(${i})">📣 Send</button>
+      ${fitLine(live, o.day, o.time, 'Fits this spot')}
       <div id="om${i}" class="mlist hidden">${m.length ? m.map(w => `<div>${esc(w.student_name)} <small style="color:#888">${esc(w.status)}</small> ·
         ${w.parent_phone ? `<a href="${smsHref(w.parent_phone, 'Hi' + (w.parent_name ? ' ' + w.parent_name.split(' ')[0] : '') + '! A spot opened up ' + o.day + ' ' + d.label + ' at ' + o.time + ' for ' + (w.student_name || '').split(' ')[0] + '. Want it?')}">📱 Text</a>` : '<i>no phone</i>'}</div>`).join('') : 'No waitlist or drop-in families match this slot.'}</div></div>`;
   }).join('') : '<div class="center">No openings this week</div>';
@@ -4124,11 +4210,11 @@ function openAway(id) {
   const day = p.day, time = p.time, coach = p.coach || '', first = p.student_name.split(' ')[0];
   const d = weekDates().find(x => x.name === day);
   const booked = new Set(weekEx.filter(e => e.type === 'Add').map(e => e.student_id));
-  const m = waitlist.filter(w => w.student_id && !booked.has(w.student_id) && matchesSlot(w, day, time));
+  const m = waitlist.filter(w => w.student_id && !booked.has(w.student_id) && matchesSlot(w, day, time)).sort((a, b) => !!b.match_on - !!a.match_on);
   const go = (o) => { $('awayModal').classList.add('hidden'); openAdd(day, time, coach, Object.assign({ scope: 'week' }, o)); };
   $('aw_title').textContent = day + ' ' + (d ? d.label + ' ' : '') + '· ' + time;
   $('aw_sub').textContent = '🏖 ' + p.student_name + ' is out this week';
-  $('aw_matches').innerHTML = m.length ? m.map((w, i) => `<button class="paybtn" style="background:var(--mint-soft);color:#1c7a5a;margin:0 6px 6px 0" data-i="${i}">${esc(w.student_name)} <small style="color:#888">${esc(w.status)}</small></button>`).join('') : '<span style="color:#aaa;font-size:13px">No matches — use Fill with someone else.</span>';
+  $('aw_matches').innerHTML = m.length ? m.map((w, i) => `<button class="paybtn" style="background:var(--mint-soft);color:#1c7a5a;margin:0 6px 6px 0" data-i="${i}">${w.match_on ? '🎯 ' : ''}${esc(w.student_name)} <small style="color:#888">${esc(w.status)}</small></button>`).join('') : '<span style="color:#aaa;font-size:13px">No matches — use Fill with someone else.</span>';
   $('aw_matches').querySelectorAll('button').forEach(b => b.onclick = () => { const w = m[+b.dataset.i]; go({ studentId: w.student_id, wl: w }); });
   $('aw_fill').onclick = () => go({});
   $('aw_back').textContent = '↩ Put ' + first + ' back this week';
