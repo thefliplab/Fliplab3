@@ -1,15 +1,29 @@
 // FlipLab 3.0 — after a family signs up on register.html: confirmation email to the parent, email + text to the coach.
 // No login (public page). Safe: only students created in the last 15 minutes by the sign-up page, once each (extra.Notified).
-// Secrets: YAHOO_APP_PASSWORD (email from "Flip Lab" <thefliplab@yahoo.com>), SMSGATE_USER / SMSGATE_PASS (coach text).
+// v11 (Dec 13): Flip Lab emails go through Resend (RESEND_API_KEY, From/Reply-To same as send-email). Each email sends on its own.
+// Other gyms: unchanged — their OWN connected email (email-connect) over SMTP. Coach text: SMSGATE_USER / SMSGATE_PASS.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (o: unknown) => new Response(JSON.stringify(o), { headers: { ...cors, "Content-Type": "application/json" } });
 const FROM = "thefliplab@yahoo.com", ZELLE = "951-317-5158", VENMO = "https://venmo.com/code?user_id=2634245503713280412";
+const FL_FROM = Deno.env.get("FLIPLAB_FROM") || "Coach Steve – Flip Lab <coachsteve@fliplabcoachsteve.com>";
+const FL_REPLY = Deno.env.get("FLIPLAB_REPLY_TO") || "coachsteve@fliplabcoachsteve.com";
 const txt = (h: string) => h.replace(/<br>|<\/p>/g, "\n").replace(/<[^>]+>/g, "").replace(/\n\s+/g, "\n").trim();
 const HOSTS: Record<string, string> = { gmail: "smtp.gmail.com", yahoo: "smtp.mail.yahoo.com", aol: "smtp.aol.com" };
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+
+async function resend(to: string, subject: string, html: string): Promise<true | string> {
+  const key = Deno.env.get("RESEND_API_KEY");
+  if (!key) return "Email isn't set up";
+  try {
+    const r = await fetch("https://api.resend.com/emails", { method: "POST",
+      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: FL_FROM, to: [to], reply_to: FL_REPLY, subject, html, text: txt(html) }) });
+    return r.ok ? true : `Resend ${r.status}: ${(await r.text()).slice(0, 200)}`;
+  } catch (e) { return String((e as Error)?.message || e).slice(0, 200); }
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -19,10 +33,10 @@ Deno.serve(async (req) => {
   const { data: kids } = await db.from("students").select("id,gym_id,first_name,last_name,skill_level,parent_name,parent_phone,parent_email,extra")
     .in("id", (ids as string[]).slice(0, 2)).gte("created_at", since).eq("extra->>Source", "3.0 sign-up").is("extra->>Notified", null);
   if (!kids?.length) return json({ ok: true, skipped: true });
-  // Flip Lab → Steve's Yahoo (+ coach text). Other gyms → only from their OWN connected email (email-connect), never Steve's.
+  // Flip Lab → Resend (+ coach text). Other gyms → only from their OWN connected email (email-connect), never Steve's.
   const { data: g } = await db.from("gyms").select("name,slug").eq("id", kids[0].gym_id).maybeSingle();
   const mine = g?.slug === "fliplab";
-  let from = FROM, pw = Deno.env.get("YAHOO_APP_PASSWORD"), host = "smtp.mail.yahoo.com", GN = "Flip Lab", CN = "Coach Steve", Z = ZELLE, V = VENMO;
+  let from = FROM, pw: string | undefined = undefined, host = "", GN = "Flip Lab", CN = "Coach Steve", Z = ZELLE, V = VENMO;
   if (!mine) {
     const { data: cr } = await db.rpc("gym_email_get", { p_gym: kids[0].gym_id });
     const c = (cr || [])[0];
@@ -49,13 +63,20 @@ Deno.serve(async (req) => {
       : `Thanks for signing up ${esc(first)}! You're all set: <b>${esc(what)}</b>.`}</p>
     ${isWait ? "" : `<p>Payment is due at each lesson: ${payHtml}. Please include the athlete's name and lesson date in the payment note.</p>`}
     <p>Questions? Just reply to this email or text me.</p><p>${esc(CN)}<br>${esc(GN)}</p></div>`.replace(/\n\s*/g, "");   // one line: blank/indented lines showed up as "=20" in mail apps
+  const parentSubj = isWait ? `You're on the ${GN} waitlist` : `Welcome to ${GN}!`;
+  const coachSubj = `New sign-up: ${names}`, coachHtml = `<div style="font-family:Arial,sans-serif;font-size:14px">${lines}</div>`;
 
   const out: Record<string, unknown> = {};
-  if (pw) {
+  if (mine) {
+    // Flip Lab: Resend, each email on its own (one failing doesn't stop the other)
+    if (k.parent_email) out.parentEmail = await resend(k.parent_email, parentSubj, parentHtml);
+    await new Promise((r) => setTimeout(r, 600));
+    out.email = await resend(FROM, coachSubj, coachHtml);
+  } else if (pw) {
     try {
       const client = new SMTPClient({ connection: { hostname: host, port: 465, tls: true, auth: { username: from, password: pw } } });
-      if (k.parent_email) await client.send({ from: `${GN} <${from}>`, to: k.parent_email, replyTo: from, subject: isWait ? `You're on the ${GN} waitlist` : `Welcome to ${GN}!`, html: parentHtml, content: txt(parentHtml) });
-      await client.send({ from: `${GN} <${from}>`, to: from, subject: `New sign-up: ${names}`, html: `<div style="font-family:Arial,sans-serif;font-size:14px">${lines}</div>`, content: txt(lines) });
+      if (k.parent_email) await client.send({ from: `${GN} <${from}>`, to: k.parent_email, replyTo: from, subject: parentSubj, html: parentHtml, content: txt(parentHtml) });
+      await client.send({ from: `${GN} <${from}>`, to: from, subject: coachSubj, html: coachHtml, content: txt(lines) });
       await client.close();
       out.email = true;
     } catch (e) { out.email = String((e as Error).message || e).slice(0, 200); }
