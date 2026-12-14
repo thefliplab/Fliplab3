@@ -1678,7 +1678,7 @@ async function cmSend() {
     const ls = times.map((o, i) => ({ token: soToken(), gym_id: gymId, batch_id: stamp + '_' + i, waitlist_id: null, student_id: k.sid, student_name: ((st.first_name || k.kid) + ' ' + (st.last_name || '')).trim(), parent_phone: f.phone || null,
       day: o.day, time: o.time, coach: o.coach || mainCoach() || null, week_start: o.ws, slot_date: o.date, price: cmKidPrice(k.sid), alert_phone: me.phone || null }));
     links.push(...ls); return { kid: k.kid, tok: ls[0].token }; })));
-  const lbase = location.origin + location.pathname.replace(/[^/]*$/, '') + 'claim.html?t=', sbase = HAND() ? lbase : 'fliplabcoachsteve.com/c/';
+  const lbase0 = location.origin + location.pathname.replace(/[^/]*$/, '') + 'claim.html?t=', sbase = HAND() ? lbase0 : 'fliplabcoachsteve.com/c/', lbase = HAND() ? lbase0 : 'https://fliplabcoachsteve.com/c/';   // Flip Lab emails: same domain as the sender (spam, Dec 14)
   const linkFor = (f, b) => { const ks = perF.get(f.key) || []; if (test) return b + 'TESTLINK1'; return ks.length === 1 ? b + ks[0].tok : ks.map(k => k.kid + ': ' + b + k.tok).join('\n'); };
   const fill = f => cmFill(tpl, f).replace(/\{link\}/g, () => linkFor(f, sbase)), fillE = f => cmFill(tpl, f).replace(/\{link\}/g, () => linkFor(f, lbase));
   if (!tl.length && !el.length) return r.textContent = 'Nothing to send. These families have texts and email turned off, or no phone or email on file.';

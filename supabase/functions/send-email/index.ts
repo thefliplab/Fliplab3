@@ -14,7 +14,8 @@ const json = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: 
 const okEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || "").trim());
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 // Claim links (Openings) become buttons in the gym's main color: "Mon Nov 9 at 4:00 PM: <link>" → BOOK MON NOV 9 · 4:00 PM; a link inside a sentence → BOOK THIS SPOT. Plain-text part keeps the links.
-const CLAIM = /(https?:\/\/[^\s<]+\/claim\.html\?t=[^\s<]+)/;
+// Dec 14: short website links (fliplabcoachsteve.com/c/CODE, Communicate make-ups) are buttons too → PICK A TIME
+const CLAIM = /(https?:\/\/[^\s<]+\/claim\.html\?t=[^\s<]+|https?:\/\/(?:www\.)?fliplabcoachsteve\.com\/c\/[^\s<]+)/;
 const btn = (u: string, label: string, color: string) => `<a href="${u}" style="display:block;text-align:center;background:${color};color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;padding:13px;border-radius:6px;margin:10px 0;letter-spacing:.5px">${label}</a>`;
 const link = (s: string) => s.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>');
 const toHtml = (t: string, color = "#1D9E75") => {
@@ -22,11 +23,11 @@ const toHtml = (t: string, color = "#1D9E75") => {
   const out = esc(t).split("\n").map((line) => {
     const m = line.match(CLAIM);
     if (!m) return link(line) + "<br>";
-    n++;
+    const short = !/claim\.html/.test(m[1]); if (!short) n++;
     const before = line.slice(0, m.index).trim(), after = line.slice(m.index! + m[1].length).trim();
     const day = before.match(/^((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b.*):$/);
     if (day && !after) return btn(m[1], "BOOK " + day[1].toUpperCase().replace(" AT ", " · "), color);
-    return (before ? before + "<br>" : "") + btn(m[1], "BOOK THIS SPOT", color) + (after ? link(after) + "<br>" : "");
+    return (before ? before + "<br>" : "") + btn(m[1], short ? "PICK A TIME" : "BOOK THIS SPOT", color) + (after ? link(after) + "<br>" : "");
   }).join("");
   return `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5">${out}${n > 1 ? '<div style="font-size:12px;color:#999999;margin-top:6px">You can book one of these times.</div>' : ""}</div>`;
 };
@@ -35,12 +36,16 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const errOf = (e: unknown) => String((e as Error)?.message || e).slice(0, 300);
 
 // Resend.com (Flip Lab). Returns "" when sent, or the error text.
+// Dec 14: List-Unsubscribe header (helps Yahoo/Gmail keep it out of spam) + a short footer. Unsubscribe = email to coachsteve@ → Steve's Yahoo.
+const UNSUB = "<mailto:coachsteve@fliplabcoachsteve.com?subject=Unsubscribe>";
+const FOOT_T = "\n\n--\nFlip Lab with Coach Steve · fliplabcoachsteve.com\nDon't want these emails? Reply with \"unsubscribe\".";
+const FOOT_H = '<div style="font-family:Arial,sans-serif;font-size:12px;color:#999999;margin-top:18px;border-top:1px solid #eeeeee;padding-top:8px">Flip Lab with Coach Steve · fliplabcoachsteve.com<br>Don\'t want these emails? Reply with "unsubscribe".</div>';
 async function resendSend(key: string, mail: { from: string; reply_to: string; to: string; subject: string; text: string; html: string }) {
   try {
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: mail.from, to: [mail.to], reply_to: mail.reply_to, subject: mail.subject, text: mail.text, html: mail.html }),
+      body: JSON.stringify({ from: mail.from, to: [mail.to], reply_to: mail.reply_to, subject: mail.subject, text: mail.text + FOOT_T, html: mail.html + FOOT_H, headers: { "List-Unsubscribe": UNSUB } }),
     });
     if (r.ok) return "";
     const b = await r.json().catch(() => ({}));
