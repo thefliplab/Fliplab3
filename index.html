@@ -1031,11 +1031,14 @@ function viaSet(id, k) { ss.set('sendVia', k); const c = $(id); c.dataset.v = k;
   c.querySelectorAll('button').forEach(b => { const on = b.dataset.k === k; b.style.background = on ? 'var(--mint)' : '#eef0f2'; b.style.color = on ? '#fff' : '#555'; }); }
 const viaGet = id => ($(id) || {}).dataset ? $(id).dataset.v || 'text' : 'text';
 const okMail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
-// Emails (Steve, Dec 8): 8 per send-email call = ONE Yahoo login each, 4s apart; 90s between groups. Yahoo rejects the 10th email on one login (554).
-// If a group stops (Yahoo error), the rest aren't tried: they're logged Failed so Resend picks them up later. No automatic re-login.
+// Emails: Flip Lab sends through Resend (Dec 13) → groups of 25 (~15s per call), no wait between groups.
+// Other gyms still use their own email login → 8 per call, 90s between groups (Yahoo-style limits).
+// If a group stops (error), the rest aren't tried: they're logged Failed so Send missing picks them up later.
 // Live counter at the bottom of the screen: reads email_log for this batch every 3s.
-const EM_GROUP = 8, EM_WAIT = 90;   // emails per Yahoo login · seconds between groups
+const EM_FL = () => !gymSlug || gymSlug === 'fliplab';
+const EM_GROUP_ = () => EM_FL() ? 25 : 8, EM_WAIT_ = () => EM_FL() ? 0 : 90;   // emails per call · seconds between groups
 async function sendEmails(messages, batch) {
+  const EM_GROUP = EM_GROUP_(), EM_WAIT = EM_WAIT_();
   const out = { sent: 0, failed: 0, error: '' }, total = messages.length, since = new Date(Date.now() - 5000).toISOString();
   const bar = $('emBar'); let wait = 0, note = '';
   const tick = async () => {
@@ -1046,7 +1049,7 @@ async function sendEmails(messages, batch) {
   bar.classList.remove('hidden'); await tick();
   const iv = setInterval(() => { if (wait > 0) wait -= 3; tick(); }, 3000);
   for (let i = 0; i < total; i += EM_GROUP) {
-    if (i) { wait = EM_WAIT; await tick(); await new Promise(ok => setTimeout(ok, EM_WAIT * 1000)); wait = 0; }
+    if (i && EM_WAIT > 0) { wait = EM_WAIT; await tick(); await new Promise(ok => setTimeout(ok, EM_WAIT * 1000)); wait = 0; }
     const r = await sb.functions.invoke('send-email', { body: { messages: messages.slice(i, i + EM_GROUP), batch } });
     if (r.error || (r.data && r.data.error)) { out.error = (r.data && r.data.error) || r.error.message; break; }
     out.sent += r.data.sent || 0; out.failed += r.data.failed || 0;
