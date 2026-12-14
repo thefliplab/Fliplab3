@@ -1403,8 +1403,7 @@ async function skMAdd(lvId) {
   skMDone(await sb.from('skills').insert({ id: 'SK_' + Date.now(), gym_id: gymId, level_id: lvId, name: v, sort: max + 10, active: true, created_at: new Date().toISOString() }));
 }
 // ================= COMMUNICATE: text blasts to a group (dedup by parent phone, skip unsubscribed) =================
-// Steve Dec 14: Inactive / Waitlist / Drop-In taken off Communicate (Openings 📣 Send reaches waitlist + drop-ins)
-const CM_AUD = [['rem','Reminder'],['active','Everyone active'],['day','A day'],['class','A class'],['pick','Pick kids']];
+const CM_AUD = [['rem','Reminder'],['active','Everyone active'],['off','Inactive'],['day','A day'],['class','A class'],['wl','Waitlist'],['di','Drop-In'],['pick','Pick kids']];
 const REM_TPL = "Hi {parent}! Just a reminder of {kid}'s lesson {day} at {time}. See you then!";
 const remDate = () => new Date(remSel.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });   // "Mon, Nov 30"
 const remDayWord = () => { const t = new Date(); t.setHours(12, 0, 0, 0); const n = Math.round((new Date(remSel.date + 'T12:00:00') - t) / 864e5); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : remDate().replace(',', ''); };
