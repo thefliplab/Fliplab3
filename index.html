@@ -1407,13 +1407,13 @@ const CM_AUD = [['rem','Reminder'],['active','Everyone active'],['off','Inactive
 const REM_TPL = "Hi {parent}! Just a reminder of {kid}'s lesson {day} at {time}. See you then!";
 const remDate = () => new Date(remSel.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });   // "Mon, Nov 30"
 const remDayWord = () => { const t = new Date(); t.setHours(12, 0, 0, 0); const n = Math.round((new Date(remSel.date + 'T12:00:00') - t) / 864e5); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : remDate().replace(',', ''); };
-let cmDays = new Set(), cmWk = 0, cmOpenCache = {};   // A day: several days (Dec 14) · + Add open times week + cache
+let cmDays = new Set(), cmWk = 0, cmOpenCache = {}, cmPickT = new Map();   // cmPickT: picked open times (label → slot) for the {link}   // A day: several days (Dec 14) · + Add open times week + cache
 let cmAud = 'active', cmData = null, cmFams = [], cmOn = new Set(), cmPicked = [], cmSaved = [], cmSkipped = 0;
 async function loadComm() {
-  cmOpenCache = {};
+  cmOpenCache = {}; cmPickT = new Map();
   const today = ymd(new Date());
   const [L, C, E, W, S, H] = await Promise.all([
-    sb.from('private_lessons').select('student_id,day,start_date,end_date,status').not('status', 'in', '("Cancelled","Dropped")').or('end_date.is.null,end_date.gt.' + today),
+    sb.from('private_lessons').select('student_id,day,start_date,end_date,status,price,duration,lesson_type,extra').not('status', 'in', '("Cancelled","Dropped")').or('end_date.is.null,end_date.gt.' + today),
     sb.from('class_schedule').select('id,class_name,day,time').eq('active', true),
     sb.from('class_enrollments').select('student_id,schedule_id,status').not('status', 'in', '("Dropped","Waitlisted")'),
     sb.from('waitlist').select('*').in('status', ['Waiting','Waitlist','Drop-In']),
@@ -1485,7 +1485,6 @@ function cmSetAud(a) {
 // season's slots, nobody live in it, not past, not a day off). Tap a time → "- Mon 12/21 4:00 PM" line added to the message; tap again → removed.
 const cmWeeks = () => { const t = new Date(); t.setHours(12, 0, 0, 0); t.setDate(t.getDate() + (t.getDay() === 0 ? -6 : 1 - t.getDay())); const w = ymd(t); return [0, 1, 2, 3].map(i => addD(w, i * 7)); };
 const cmTLabel = o => SHORT[o.day] + ' ' + (+o.date.slice(5, 7)) + '/' + (+o.date.slice(8, 10)) + ' ' + o.time;
-const cmHasLine = l => $('cm_msg').value.split('\n').some(x => x.trim() === '- ' + l);
 async function cmOpenFor(ws) {
   if (cmOpenCache[ws]) return cmOpenCache[ws];
   const we = addD(ws, 6);
@@ -1503,7 +1502,7 @@ async function cmOpenFor(ws) {
   return cmOpenCache[ws] = S.data.filter(sl => !se || slotSeason(sl) === se.id)
     .filter(s => { const k = s.day + '|' + s.time; if (seen.has(k) || past(s) || taken(s) || off(dt(s.day), s.coach)) return false; seen.add(k); return true; })
     .sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || timeVal(a.time) - timeVal(b.time))
-    .map(s => ({ day: s.day, time: s.time, date: dt(s.day) }));
+    .map(s => ({ day: s.day, time: s.time, date: dt(s.day), coach: s.coach || null, ws }));
 }
 function cmTimesBox() {
   const box = $('cm_times'), on = ['active', 'day', 'pick'].includes(cmAud);
@@ -1511,7 +1510,8 @@ function cmTimesBox() {
   box.innerHTML = `<div style="font-size:13px;font-weight:600;margin-bottom:4px">+ Add open times</div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${cmWeeks().map((w, i) => `<button type="button" class="paybtn" style="${i === cmWk ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmWk=${i};cmTimesBox()">${i ? 'Week of ' + (+w.slice(5, 7)) + '/' + (+w.slice(8, 10)) : 'This week'}</button>`).join('')}</div>
     <div id="cm_tslots" style="display:flex;flex-wrap:wrap;gap:4px"></div>
-    <small style="color:#888;display:block;margin-top:4px">Tap a time to add it to the message. Tap again to take it out.</small>`;
+    <small style="color:#888;display:block;margin-top:4px">Tap times to offer. They go out as a link ({link} in the message). Tap again to take one out.</small><div id="cm_tnote" style="font-size:12px;color:#085041;margin-top:4px"></div>`;
+  cmTNote();
   cmTimesLoad();
 }
 async function cmTimesLoad() {
@@ -1519,14 +1519,20 @@ async function cmTimesLoad() {
   if (!cmOpenCache[ws]) el.innerHTML = '<small style="color:#888">Loading…</small>';
   try {
     const s = await cmOpenFor(ws); if (cmWeeks()[cmWk] !== ws || !$('cm_tslots')) return;
-    $('cm_tslots').innerHTML = s.length ? s.map(o => { const l = cmTLabel(o); return `<button type="button" class="paybtn" style="${cmHasLine(l) ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmAddTime('${esc(l)}')">${esc(l)}</button>`; }).join('') : '<small style="color:#888">No open times that week.</small>';
+    $('cm_tslots').innerHTML = s.length ? s.map(o => { const l = cmTLabel(o); cmSlot[l] = o; return `<button type="button" class="paybtn" style="${cmPickT.has(l) ? 'background:var(--mint);color:#fff' : 'background:#eef0f2;color:#555'}" onclick="cmAddTime('${esc(l)}')">${esc(l)}</button>`; }).join('') : '<small style="color:#888">No open times that week.</small>';
   } catch (e) { el.innerHTML = '<div class="msg err">' + esc(e.message) + '</div>'; }
 }
+// Dec 14 (Steve): picked times go out as ONE claim link per kid (like Openings). Tap a time → picked; {link} is added to the message if missing.
+const cmSlot = {};
 function cmAddTime(l) {
-  const m = $('cm_msg');
-  m.value = cmHasLine(l) ? m.value.split('\n').filter(x => x.trim() !== '- ' + l).join('\n') : (m.value.trim() ? m.value.replace(/\s+$/, '') + '\n' : '') + '- ' + l;
-  cmLen(); cmTimesLoad();
+  if (cmPickT.has(l)) cmPickT.delete(l); else if (cmSlot[l]) cmPickT.set(l, cmSlot[l]);
+  const m = $('cm_msg'); if (cmPickT.size && !m.value.includes('{link}')) m.value = (m.value.trim() ? m.value.replace(/\s+$/, '') + '\n' : '') + '{link}';
+  cmLen(); cmTimesLoad(); cmTNote();
 }
+const cmTNote = () => { const n = $('cm_tnote'); if (n) n.textContent = cmPickT.size ? cmPickT.size + ' time' + (cmPickT.size === 1 ? '' : 's') + ' picked: ' + [...cmPickT.keys()].join(', ') + '. Each kid gets a link and can book ONE. First to tap gets each spot.' : ''; };
+// Make-up price = the kid's normal weekly lesson price (★ special price kept)
+const cmKidPrice = sid => { const l = (cmData.L || []).find(x => x.student_id === sid); if (!l) return priceFor('30 min', 'Solo');
+  return (l.extra || {}).SpecialPrice === 'Yes' && l.price ? +l.price : priceFor(l.duration || '30 min', l.lesson_type || 'Solo'); };
 // A day: tap a day to add it or take it out (at least one stays on)
 function cmDay(d) { if (cmDays.has(d)) { if (cmDays.size > 1) cmDays.delete(d); } else cmDays.add(d); cmSetAud('day'); }
 function cmSearch() {
@@ -1552,7 +1558,7 @@ function cmBuild() {
   const fam = {};
   kids.filter(k => !k.unsub).forEach(k => { const key = String(k.phone || '').replace(/\D/g, '').slice(-10) || (okMail(k.email) ? String(k.email).trim().toLowerCase() : '') || 'none:' + k.sid;
     const f = fam[key] = fam[key] || { key, phone: k.phone, email: okMail(k.email) ? String(k.email).trim() : '', parent: k.parent, kids: [], sid: k.sid };
-    if (!f.email && okMail(k.email)) f.email = String(k.email).trim(); if (!f.kids.includes(k.kid)) f.kids.push(k.kid); if (k.time) (f.times = f.times || []).push({ kid: k.kid, time: k.time }); });
+    if (!f.email && okMail(k.email)) f.email = String(k.email).trim(); if (!f.kids.includes(k.kid)) f.kids.push(k.kid); f.ks = f.ks || []; if (k.sid && !f.ks.some(x => x.sid === k.sid)) f.ks.push({ kid: k.kid, sid: k.sid }); if (k.time) (f.times = f.times || []).push({ kid: k.kid, time: k.time }); });
   const keep = Object.fromEntries((cmFams || []).map(f => [f.key, f]));
   cmFams = Object.values(fam).sort((a, b) => String(a.parent || '').localeCompare(String(b.parent || '')));
   cmOn = new Set(cmFams.filter(f => !f.key.startsWith('none:')).map(f => f.key));
@@ -1659,9 +1665,20 @@ async function cmSend() {
   if (!tpl) return r.textContent = 'Type a message.';
   if (!picks.length) return r.textContent = 'Pick at least one family.';
   const label = CM_AUD.find(a => a[0] === cmAud)[1].replace('Reminder', remSel ? 'Reminder ' + remDate() : 'Reminder').replace('A day', DAYS.filter(x => cmDays.has(x)).map(x => SHORT[x]).join(' + ') || 'Day').replace('A class', ($('cm_cls') && $('cm_cls').selectedOptions[0] ? $('cm_cls').selectedOptions[0].text.split(' · ')[0] : 'Class'));
-  const fill = f => cmFill(tpl, f);
   let tl = picks.filter(f => f.phone && f.tx !== 'off'), el = picks.filter(f => f.email && f.em);
   if (test) { tl = tl.slice(0, 3); el = el.slice(0, 3); }
+  // Claim links (Dec 14): one link per kid per picked time, batch per time (first tap wins), waitlist_id null = make-up for an active kid.
+  // Test mode makes NO links (the sample shows a fake one) so nothing real can get booked.
+  const useT = ['active', 'day', 'pick'].includes(cmAud) && cmPickT.size && tpl.includes('{link}');
+  if (!useT && tpl.includes('{link}')) return r.textContent = 'Tap at least one open time, or take {link} out of the message.';
+  const stamp = 'B' + Date.now(), me = coachRows.find(c => c.name === mainCoach()) || {}, links = [], perF = new Map(), times = [...cmPickT.values()];
+  if (useT) [...new Set([...tl, ...el])].forEach(f => perF.set(f.key, (f.ks || []).map(k => { const st = students.find(x => x.id === k.sid) || {};
+    const ls = times.map((o, i) => ({ token: soToken(), gym_id: gymId, batch_id: stamp + '_' + i, waitlist_id: null, student_id: k.sid, student_name: ((st.first_name || k.kid) + ' ' + (st.last_name || '')).trim(), parent_phone: f.phone || null,
+      day: o.day, time: o.time, coach: o.coach || mainCoach() || null, week_start: o.ws, slot_date: o.date, price: cmKidPrice(k.sid), alert_phone: me.phone || null }));
+    links.push(...ls); return { kid: k.kid, tok: ls[0].token }; })));
+  const lbase = location.origin + location.pathname.replace(/[^/]*$/, '') + 'claim.html?t=', sbase = HAND() ? lbase : 'fliplabcoachsteve.com/c/';
+  const linkFor = (f, b) => { const ks = perF.get(f.key) || []; if (test) return b + 'TESTLINK1'; return ks.length === 1 ? b + ks[0].tok : ks.map(k => k.kid + ': ' + b + k.tok).join('\n'); };
+  const fill = f => cmFill(tpl, f).replace(/\{link\}/g, () => linkFor(f, sbase)), fillE = f => cmFill(tpl, f).replace(/\{link\}/g, () => linkFor(f, lbase));
   if (!tl.length && !el.length) return r.textContent = 'Nothing to send. These families have texts and email turned off, or no phone or email on file.';
   const vl = test ? [] : tl.filter(f => f.tx === 'voice'), cl = test ? tl : tl.filter(f => f.tx !== 'voice');
   const vBad = vl.filter(f => vOver(fill(f)));
@@ -1670,6 +1687,7 @@ async function cmSend() {
   const what = [tl.length && tl.length + ' text' + (tl.length === 1 ? '' : 's') + (vl.length ? ' (' + vl.length + ' from Voice)' : ''), el.length && el.length + ' email' + (el.length === 1 ? '' : 's')].filter(Boolean).join(' + ');
   if (!confirm(test ? 'TEST: send ' + what + ' as samples (' + [tl.length && 'texts to ' + to, el.length && 'emails to ' + myEmail].filter(Boolean).join(', ') + ')?' : 'Send ' + what + ' for real?')) return;
   $('cm_send').disabled = true; r.className = 'msg'; r.textContent = 'Sending…';
+  if (useT && !test && links.length) { const ins = await sb.from('claim_links').insert(links); if (ins.error) { $('cm_send').disabled = false; r.className = 'msg err'; return r.textContent = ins.error.message; } }
   const batch = crypto.randomUUID(); let sent = 0, failed = 0; const errs = [];
   const msgs = cl.map(f => ({ to: test ? to : f.phone, student_id: test ? null : f.sid, family: test ? 'Test' : f.parent, text: (test ? '[TEST for ' + (f.parent || 'family') + '] ' : '') + fill(f) }));
   for (let i = 0; i < msgs.length; i += 50) {   // sms-send takes up to 60 per call
@@ -1690,7 +1708,7 @@ async function cmSend() {
     else { sent += part.data.sent || 0; failed += part.data.failed || 0; notes.push(fb.length + ' Voice text' + (fb.length === 1 ? '' : 's') + ' went from your cell instead'); }
   }
   if (el.length) { r.textContent = 'Sending emails…';
-    const er = await sendEmails(el.map(f => ({ to: test ? myEmail : f.email, student_id: test ? null : f.sid, family: test ? 'Test' : f.parent, subject: (test ? '[TEST] ' : '') + subj, text: (test ? '[TEST for ' + (f.parent || 'family') + '] ' : '') + fill(f) })), batch);
+    const er = await sendEmails(el.map(f => ({ to: test ? myEmail : f.email, student_id: test ? null : f.sid, family: test ? 'Test' : f.parent, subject: (test ? '[TEST] ' : '') + subj, text: (test ? '[TEST for ' + (f.parent || 'family') + '] ' : '') + fillE(f) })), batch);
     if (er.error) errs.push('Emails: ' + er.error); sent += er.sent; failed += er.failed;
   }
   $('cm_send').disabled = false;
