@@ -1408,6 +1408,7 @@ const REM_TPL = "Hi {parent}! Just a reminder of {kid}'s lesson {day} at {time}.
 const remDate = () => new Date(remSel.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });   // "Mon, Nov 30"
 const remDayWord = () => { const t = new Date(); t.setHours(12, 0, 0, 0); const n = Math.round((new Date(remSel.date + 'T12:00:00') - t) / 864e5); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : remDate().replace(',', ''); };
 let cmDays = new Set(), cmWk = 0, cmOpenCache = {}, cmPickT = new Map();   // cmPickT: picked open times (label → slot) for the {link}   // A day: several days (Dec 14) · + Add open times week + cache
+let cmKeepOn = null; // checks to keep after a send (Dec 14)
 let cmAud = 'active', cmData = null, cmFams = [], cmOn = new Set(), cmPicked = [], cmSaved = [], cmSkipped = 0;
 async function loadComm() {
   cmOpenCache = {}; cmPickT = new Map();
@@ -1562,6 +1563,7 @@ function cmBuild() {
   const keep = Object.fromEntries((cmFams || []).map(f => [f.key, f]));
   cmFams = Object.values(fam).sort((a, b) => String(a.parent || '').localeCompare(String(b.parent || '')));
   cmOn = new Set(cmFams.filter(f => !f.key.startsWith('none:')).map(f => f.key));
+  if (cmKeepOn) { const k = cmKeepOn; cmKeepOn = null; cmOn = new Set(cmFams.filter(f => k.has(f.key)).map(f => f.key)); }   // after a send: same families stay checked
   cmDefaults(keep);
 }
 // Per-family send: f.em (email on/off), f.tx ('off' | 'cell' | 'voice'). Text/Email/Both at the top sets everyone's starting choice. Per-family switches = Flip Lab only (other gyms just use the top choice).
@@ -1717,6 +1719,7 @@ async function cmSend() {
   await sb.from('blasts').insert({ id: batch, gym_id: gymId, audience: label + (!el.length ? '' : !tl.length ? ' · email' : ' · text+email'), body: tpl, families: picks.length, sent, failed, test });
   r.className = errs.length || failed ? 'msg err' : 'msg';
   r.textContent = (sent ? '✓ Sent ' + sent : 'Not sent') + (failed ? ' · ' + failed + ' failed' : '') + (errs.length ? ' · ' + errs.join(' · ') : '') + (notes.length ? ' · ' + notes.join(' · ') : '') + (test && sent ? ' (test samples)' : '');
+  cmKeepOn = new Set(cmOn);
   loadComm();
 }
 // ================= CALENDAR SYNC SETTINGS (edge function cal-sync does the work) =================
