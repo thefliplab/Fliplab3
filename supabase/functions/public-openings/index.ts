@@ -22,6 +22,15 @@ function minsUntil(ws: string, day: string, time: string) {
   return Math.round((Date.parse(d) - Date.parse(n.ymd)) / 864e5) * 1440 + timeVal(time) - n.min;
 }
 const mdIn = (md: string, a: string, b: string) => a <= b ? md >= a && md <= b : md >= a || md <= b;
+
+// Regular slots (first season) count all year; other covering seasons ADD slots unless one is marked "replaces" (vacation).
+const weekSeasonIds = (seasons: any[], md: string): string[] | null => {
+  if (!seasons.length) return null;
+  const cover = seasons.filter(x => mdIn(md, x.start_md, x.end_md)).sort((a, c) => (c.sort || 0) - (a.sort || 0));
+  const rep = cover.find(x => x.replaces); if (rep) return [rep.id];
+  const base = [...seasons].sort((a, c) => (a.sort || 0) - (c.sort || 0))[0];
+  return [base.id, ...cover.filter(x => x.id !== base.id).map(x => x.id)];
+};
 const sameCoach = (a: string, c: string) => !a || !c || a === c || a.replace(/^coach\s+/i, "") === c.replace(/^coach\s+/i, "");
 
 Deno.serve(async (req) => {
@@ -47,11 +56,11 @@ Deno.serve(async (req) => {
       const regular = (buildWeek(lessons || [], [], ws, we) as any[]).filter(p => p.status !== "Cancelled");   // the normal week, no changes
       const holds = (rows: any[], s: any) => rows.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === "TBD" || sameCoach(p.coach, s.coach)));
       const md = ws.slice(5, 10);
-      const se = (seasons || []).filter(x => mdIn(md, x.start_md, x.end_md)).sort((a, c) => (c.sort || 0) - (a.sort || 0))[0];
+      const ids = weekSeasonIds(seasons || [], md);
       const seen = new Set<string>();
-      const out = (slots || []).filter(s => {
+      const out = (slots || []).slice().sort((a, c) => ids ? ids.indexOf(a.season_id || (a.is_summer ? "fliplab:summer" : "fliplab:school")) - ids.indexOf(c.season_id || (c.is_summer ? "fliplab:summer" : "fliplab:school")) : 0).filter(s => {
         const sSe = s.season_id || (s.is_summer ? "fliplab:summer" : "fliplab:school");
-        if (se && sSe !== se.id) return false;
+        if (ids && !ids.includes(sSe)) return false;
         if (s.extra?.test) return false;
         if (!sameCoach(s.coach, main)) return false;
         const k = s.day + "|" + s.time; if (seen.has(k)) return false;

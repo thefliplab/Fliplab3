@@ -58,6 +58,15 @@ function minsUntil(ws: string, day: string, time: string) {
 const nice = (ws: string, day: string, time: string) => { const d = new Date(dateOf(ws, day) + "T12:00:00Z"); return `${SHORT[day]} ${d.getUTCMonth() + 1}/${d.getUTCDate()} ${time}`; };
 const mdIn = (md: string, a: string, b: string) => a <= b ? md >= a && md <= b : md >= a || md <= b;
 
+// Regular slots (first season) count all year; other covering seasons ADD slots unless one is marked "replaces" (vacation).
+const weekSeasonIds = (seasons: any[], md: string): string[] | null => {
+  if (!seasons.length) return null;
+  const cover = seasons.filter(x => mdIn(md, x.start_md, x.end_md)).sort((a, c) => (c.sort || 0) - (a.sort || 0));
+  const rep = cover.find(x => x.replaces); if (rep) return [rep.id];
+  const base = [...seasons].sort((a, c) => (a.sort || 0) - (c.sort || 0))[0];
+  return [base.id, ...cover.filter(x => x.id !== base.id).map(x => x.id)];
+};
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const URL_ = Deno.env.get("SUPABASE_URL")!;
@@ -147,12 +156,12 @@ Deno.serve(async (req) => {
       db.from("available_slots").select("id,day,time,coach,active,is_summer,season_id,extra").eq("gym_id", gym).eq("active", true),
       db.from("seasons").select("*").eq("gym_id", gym), daysOff(ws)]);
     const md = ws.slice(5, 10);
-    const se = (seasons || []).filter(x => mdIn(md, x.start_md, x.end_md)).sort((a, c) => (c.sort || 0) - (a.sort || 0))[0];
+    const ids = weekSeasonIds(seasons || [], md);
     const live = rows.filter(p => p.status !== "Cancelled"), seen = new Set<string>();
     const sameCoach = (a: string, c: string) => !a || !c || a === c || a.replace(/^coach\s+/i, "") === c.replace(/^coach\s+/i, "");
-    return (slots || []).filter(s => {
+    return (slots || []).slice().sort((a, c) => ids ? ids.indexOf(a.season_id || (a.is_summer ? "fliplab:summer" : "fliplab:school")) - ids.indexOf(c.season_id || (c.is_summer ? "fliplab:summer" : "fliplab:school")) : 0).filter(s => {
       const sSe = s.season_id || (s.is_summer ? "fliplab:summer" : "fliplab:school");
-      if (se && sSe !== se.id) return false;
+      if (ids && !ids.includes(sSe)) return false;
       if (!!(s.extra?.test) !== isTest) return false;                 // test slots only for test students (and only those)
       if (!sameCoach(s.coach, coach)) return false;
       const k = s.day + "|" + s.time; if (seen.has(k)) return false;
