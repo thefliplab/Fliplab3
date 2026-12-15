@@ -1770,6 +1770,7 @@ async function loadCoaches() { const r = await sb.from('coaches').select('*').or
 const coachNames = () => [...new Set(coachRows.filter(c => c.active).map(c => c.name).concat(weekRows.map(r => r.coach), weekSlots.map(s => s.coach)).filter(Boolean))].sort();
 // "Main" coach = the coach whose email is the signed-in account; other coaches get a tag on the Schedule
 const mainCoach = () => (coachRows.find(c => c.active && c.email && c.email.toLowerCase() === myEmail) || {}).name || '';
+const defCoach = (list) => { const m = mainCoach(); return (m && list.includes(m)) ? m : (list[0] || 'TBD'); };
 // Another coach's lesson (e.g. Coach Emma): shown on the schedule, but paid to that coach directly → kept out of Flip Lab money
 const isOther = p => { const m = mainCoach(); return !!(p && p.coach && m && p.coach !== m); };
 // Trade students (lessons swapped for services): never owed, never in money totals
@@ -3182,7 +3183,7 @@ function openAdd(day, time, coach, o = {}) {
   const coaches = coachNames();
   alPick = { student: null, partner: null };
   $('al_student').value = ''; $('al_partner').value = ''; $('al_focus').value = '';
-  $('al_coach').innerHTML = opts(coaches.concat('TBD'), coach || coaches[0] || 'TBD');
+  $('al_coach').innerHTML = opts(coaches.concat('TBD'), coach || defCoach(coaches));
   $('al_day').innerHTML = opts(DAYS, day || 'Monday');
   $('al_time').innerHTML = opts(TIMES, time || '4:00 PM');
   $('al_duration').value = SET.lengths.includes('30 min') ? '30 min' : SET.lengths[0];
@@ -3834,7 +3835,7 @@ async function slotRemove(id) {
 }
 function addSlotAt(day, time) {
   $('sm_title').textContent = 'Add slot · ' + day; $('sm_msg').textContent = '';
-  $('sm_body').innerHTML = `<label>Time</label><select id="as_time">${opts(TIMES, time || '4:00 PM')}</select><label>Coach</label><select id="as_coach">${opts(slotCoaches.concat('TBD'), slotCoaches[0] || 'TBD')}</select>
+  $('sm_body').innerHTML = `<label>Time</label><select id="as_time">${opts(TIMES, time || '4:00 PM')}</select><label>Coach</label><select id="as_coach">${opts(slotCoaches.concat('TBD'), defCoach(slotCoaches))}</select>
     <button class="btn" onclick="saveSlots([{day:'${day}',time:$('as_time').value,coach:$('as_coach').value}]).then(n=>{if(n!==null)$('slotModal').classList.add('hidden')})">Add slot</button>`;
   $('slotModal').classList.remove('hidden');
 }
@@ -3849,7 +3850,7 @@ async function saveSlots(list) {
 function openBulkSlots() {
   const se = seasons.find(z => z.id === curSeasonId); $('bk_title').textContent = 'Bulk add slots · ' + (se ? se.name : '');
   $('bk_days').innerHTML = DAYS.map(d => `<label><input type="checkbox" class="bk-day" value="${d}" onchange="bkPreview()">${SHORT[d]}</label>`).join('');
-  $('bk_coach').innerHTML = opts(slotCoaches.concat('TBD'), slotCoaches[0] || 'TBD');
+  $('bk_coach').innerHTML = opts(slotCoaches.concat('TBD'), defCoach(slotCoaches));
   $('bk_start').innerHTML = opts(TIMES, '4:00 PM'); $('bk_end').innerHTML = opts(TIMES, '8:00 PM'); $('bk_msg').textContent = '';
   bkPreview(); $('bulkModal').classList.remove('hidden');
 }
