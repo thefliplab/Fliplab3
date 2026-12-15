@@ -597,6 +597,8 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
     <label>Name</label><input id="se_name" placeholder="e.g. Winter break">
     <div class="row2"><div><label>Starts (every year)</label><input type="date" id="se_start"></div><div><label>Ends (every year)</label><input type="date" id="se_end"></div></div>
     <div style="font-size:11px;color:#888;margin:-6px 0 10px">Only the month and day are used — the season repeats every year.</div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="se_rep" style="width:auto"> Replace my regular slots (vacation)</label>
+    <div style="font-size:12px;color:#666;margin-bottom:6px">Off = this season's times are ADDED to your regular slots.</div>
     <div id="se_copyWrap"><label>Start it with the times from</label><select id="se_copy"></select></div>
     <button class="btn" onclick="saveSeason()">Save season</button>
     <div id="se_msg" class="msg"></div>
@@ -1495,12 +1497,12 @@ async function cmOpenFor(ws) {
     sb.from('available_slots').select('*').eq('active', true),
     sb.from('days_off').select('*').gte('end_date', ws).lte('start_date', we)]);
   const err = L.error || X.error || S.error || DO.error; if (err) throw err;
-  const se = seasonFor(ws), live = buildWeek(L.data, X.data, ws, we).filter(p => p.status !== 'Cancelled'), seen = new Set(), now = new Date();
+  const live = buildWeek(L.data, X.data, ws, we).filter(p => p.status !== 'Cancelled'), seen = new Set(), now = new Date();
   const dt = day => addD(ws, DAYS.indexOf(day));
   const off = (date, coach) => (DO.data || []).some(o => date >= o.start_date && date <= o.end_date && doCoachOk(o.coach, coach));
   const taken = s => live.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === 'TBD' || !s.coach || p.coach === s.coach));
   const past = s => { const t = new Date(dt(s.day) + 'T00:00:00'); t.setMinutes(timeVal(s.time)); return t < now; };
-  return cmOpenCache[ws] = S.data.filter(sl => !se || slotSeason(sl) === se.id)
+  return cmOpenCache[ws] = slotsForDate(S.data, ws)
     .filter(s => { const k = s.day + '|' + s.time; if (seen.has(k) || past(s) || taken(s) || off(dt(s.day), s.coach)) return false; seen.add(k); return true; })
     .sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || timeVal(a.time) - timeVal(b.time))
     .map(s => ({ day: s.day, time: s.time, date: dt(s.day), coach: s.coach || null, ws }));
@@ -2652,7 +2654,19 @@ const mdIn = (md, a, b) => a <= b ? md >= a && md <= b : md >= a || md <= b;   /
 // When seasons overlap, the newer one (higher sort) wins, e.g. a Winter break inside the School year
 const seasonFor = dateStr => { const md = String(dateStr).slice(5, 10); return seasons.filter(x => mdIn(md, x.start_md, x.end_md)).sort((a, b) => (b.sort || 0) - (a.sort || 0))[0] || seasons[0] || null; };
 const slotSeason = sl => sl.season_id || (sl.is_summer ? 'fliplab:summer' : 'fliplab:school');
-function slotsForWeek() { const se = seasonFor(weekStartStr()); return weekSlots.filter(sl => !se || slotSeason(sl) === se.id); }
+// Regular slots (the first season, e.g. School year) count ALL year. Other seasons covering the week (Summer, Winter break…) ADD their slots,
+// unless a season is marked "replaces" (vacation) — then only that season's slots count. Same day+time+coach shows once.
+const weekSeasonIds = dateStr => {
+  if (!seasons.length) return null;
+  const md = String(dateStr).slice(5, 10), cover = seasons.filter(x => mdIn(md, x.start_md, x.end_md)).sort((a, b) => (b.sort || 0) - (a.sort || 0));
+  const rep = cover.find(x => x.replaces); if (rep) return [rep.id];
+  const base = [...seasons].sort((a, b) => (a.sort || 0) - (b.sort || 0))[0];
+  return [base.id, ...cover.filter(x => x.id !== base.id).map(x => x.id)];
+};
+const slotsForDate = (list, dateStr) => { const ids = weekSeasonIds(dateStr); if (!ids) return list; const seen = new Set();
+  return list.filter(sl => ids.includes(slotSeason(sl))).sort((a, b) => ids.indexOf(slotSeason(a)) - ids.indexOf(slotSeason(b)))
+    .filter(sl => { const k = sl.day + '|' + sl.time + '|' + (sl.coach || ''); if (seen.has(k)) return false; seen.add(k); return true; }); };
+function slotsForWeek() { return slotsForDate(weekSlots, weekStartStr()); }
 const isExtraSlot = sl => { const se = seasons.find(x => x.id === slotSeason(sl)); return !!se && /summer/i.test(se.name) && !(sl.extra || {}).copied_from_school_year; };
 // A weekly lesson actually runs between from and to (a lesson whose end isn't after its own start never runs)
 let attMode = 'privates', clsSched = [], clsRoster = [], clsAtt = [], clsOff = new Set(), clsRsvp = [], schClsOpen = new Set();
@@ -3854,7 +3868,7 @@ function openSeason(id) {
   const se = seasons.find(z => z.id === id), y = new Date().getFullYear();
   $('se_title').textContent = se ? 'Edit season' : 'New season'; $('se_msg').textContent = '';
   $('se_name').value = se ? se.name : ''; $('se_start').value = se ? y + '-' + se.start_md : ''; $('se_end').value = se ? y + '-' + se.end_md : '';
-  $('se_copyWrap').classList.toggle('hidden', !!se);
+  $('se_copyWrap').classList.toggle('hidden', !!se); $('se_rep').checked = !!(se && se.replaces);
   $('se_copy').innerHTML = '<option value="">Start empty</option>' + seasons.map(z => `<option value="${esc(z.id)}">${esc(z.name)}</option>`).join('');
   $('seasonModal').dataset.id = id || ''; $('seasonModal').classList.remove('hidden');
 }
@@ -3863,10 +3877,10 @@ async function saveSeason() {
   m.className = 'msg err';
   if (!name || !a || !b) return m.textContent = 'Name, start and end are required.';
   const overlap = seasons.filter(z => z.id !== id && (mdIn(a, z.start_md, z.end_md) || mdIn(b, z.start_md, z.end_md)));
-  if (overlap.length && !confirm('These dates overlap ' + overlap.map(z => z.name).join(', ') + '.\n\nFor those weeks the newest season is used. Save anyway?')) return;
+  if (overlap.length && !confirm('These dates overlap ' + overlap.map(z => z.name).join(', ') + '.\n\nFor those weeks this season adds to your regular slots (or replaces them if Replace is ticked). Save anyway?')) return;
   let r;
-  if (id) r = await sb.from('seasons').update({ name, start_md: a, end_md: b }).eq('id', id).select().single();
-  else r = await sb.from('seasons').insert({ gym_id: gymId, name, start_md: a, end_md: b, sort: seasons.length + 1 }).select().single();
+  if (id) r = await sb.from('seasons').update({ name, start_md: a, end_md: b, replaces: $('se_rep').checked }).eq('id', id).select().single();
+  else r = await sb.from('seasons').insert({ gym_id: gymId, name, start_md: a, end_md: b, replaces: $('se_rep').checked, sort: seasons.length + 1 }).select().single();
   if (r.error) return m.textContent = r.error.message;
   if (id) Object.assign(seasons.find(z => z.id === id), r.data); else { seasons.push(r.data); curSeasonId = r.data.id; ss.set('season', curSeasonId);
     const from = $('se_copy').value;
