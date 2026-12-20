@@ -4337,7 +4337,8 @@ async function loadMsgs(quiet) {
   if (!quiet) $('ms_threads').innerHTML = '<div class="center">Loading…</div>';
   $('ms_f').value = ss.get('msF', 'all');
   const since = new Date(Date.now() - 60 * 864e5).toISOString();
-  const { data, error } = await sb.from('text_log').select('id,direction,phone,student_id,family_name,body,status,received_at,extra').gte('received_at', since).order('received_at', { ascending: true }).range(0, 999);
+  const { data: d0, error } = await sb.from('text_log').select('id,direction,phone,student_id,family_name,body,status,received_at,extra').gte('received_at', since).order('received_at', { ascending: false }).range(0, 999);
+  const data = (d0 || []).reverse();   // newest 1000, back in time order
   if (error) { $('ms_threads').innerHTML = '<div class="center">' + esc(error.message) + '</div>'; return; }
   msRows = (data || []).filter(r => r.phone && r.family_name !== 'Test' && r.status !== 'Deleted');
   msRender();
