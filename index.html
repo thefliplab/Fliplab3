@@ -1619,14 +1619,33 @@ async function cmTx(i, t) {
 }
 function cmCount() { const n = cmOn.size, pk = cmFams.filter(f => cmOn.has(f.key)), c = x => pk.filter(x).length; $('cm_cnt').textContent = '(' + n + ' of ' + cmFams.length + ')';
   const tpl = ($('cm_msg') || {}).value || '', vf = pk.filter(f => f.phone && f.tx === 'voice'), long = tpl.trim() && vf.length ? vf.map(f => cmFill(tpl, f)).sort((a, b) => b.length - a.length)[0] : '';
-  if ($('cm_vwarn')) $('cm_vwarn').innerHTML = long && vOver(long) ? `<div class="msg err" style="margin:4px 0">Too long for Voice: ${long.length} of ${vLim(long)} characters${vLim(long) === 70 ? ' (an emoji, curly quote or long dash drops the limit to 70)' : ''}. Google Voice would cut it off. Shorten it, or <a href="#" onclick="cmVoiceToCell();return false" style="color:#A32D2D;font-weight:600">send the ${vf.length} Voice famil${vf.length === 1 ? 'y' : 'ies'} from Cell</a>.</div>` : '';
+  if ($('cm_vwarn')) $('cm_vwarn').innerHTML = vNote(long, vf.length, 'cmVoiceToCell');
   if ($('cm_will')) $('cm_will').textContent = n ? 'Will send: ' + c(f => f.email && f.em) + ' emails · ' + c(f => f.phone && f.tx === 'cell') + ' texts from cell' + (HAND() ? '' : ' · ' + c(f => f.phone && f.tx === 'voice') + ' from Voice') : ''; $('cm_send').textContent = ($('cm_test').checked ? 'Test send (' + n + ')' : 'Send to ' + n + ' famil' + (n === 1 ? 'y' : 'ies')); }
 function cmAll() { const all = cmFams.filter(f => !f.key.startsWith('none:')); cmOn = cmOn.size === all.length ? new Set() : new Set(all.map(f => f.key)); cmRender(); }
 function cmUseSaved() { const m = cmSaved.find(x => x.id === $('cm_saved').value); if (m) { $('cm_msg').value = m.body; cmLen(); } }
 // Length with {parent}/{kid} counted as ~8 letters; 160 fits in one text
-// Voice safety net: Google Voice cuts long texts. 160 characters, or 70 if the text has an emoji / curly quote / long dash.
+// Voice: Google Voice cuts texts over 160 characters (70 with an emoji), so voice-send splits long ones into up to 3 texts.
+// vClean = plain quotes and dashes so they don't drop the limit to 70. vParts must match splitVoice in voice-send (0 = too long even for 3).
+const vClean = t => String(t || '').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...').replace(/\u00A0/g, ' ').trim();
 const vLim = t => /[^\n\r\x20-\x7E]/.test(t) ? 70 : 160;
-const vOver = t => t.length > vLim(t);
+function vParts(t) {
+  let rest = vClean(t), n = 0; const lim = vLim(rest), room = lim - 6;   // 6 = "(1/2) "
+  if (rest.length <= lim) return 1;
+  while (rest.length > room) {
+    const head = rest.slice(0, room + 1), cut = Math.max(head.lastIndexOf(' '), head.lastIndexOf('\n'));
+    if (cut <= 0) return 0;
+    rest = rest.slice(cut).trim(); if (++n >= 3) return 0;
+  }
+  return n + (rest ? 1 : 0);
+}
+const vOver = t => !vParts(t);
+const vEmo = t => vLim(vClean(t)) === 70 ? ' An emoji makes each text much shorter. Take it out to fit more.' : '';
+// Note under the message box: grey "Sends as 2 texts", or red when it's too long even for 3
+function vNote(long, n, toCell) {
+  const k = long ? vParts(long) : 1; if (k === 1) return '';
+  if (k) return `<div class="msg" style="margin:4px 0">☎️ Sends as ${k} texts from Voice (${vClean(long).length} characters).${vEmo(long)}</div>`;
+  return `<div class="msg err" style="margin:4px 0">Too long for Voice, even as 3 texts (${vClean(long).length} characters).${vEmo(long)} Shorten it, or <a href="#" onclick="${toCell}();return false" style="color:#A32D2D;font-weight:600">send the ${n} Voice famil${n === 1 ? 'y' : 'ies'} from Cell</a>.</div>`;
+}
 const cmTime = f => { const t = (f.times || []).sort((a, b) => timeVal(a.time) - timeVal(b.time)), u = [...new Set(t.map(x => x.time))];
   return u.length <= 1 ? (u[0] || '') : u.map(tm => tm + ' (' + t.filter(x => x.time === tm).map(x => x.kid).join(' and ') + ')').join(' and '); };
 function remPrev() {   // Reminder only: show the first checked family's text, filled in
@@ -1688,7 +1707,7 @@ async function cmSend() {
   if (!tl.length && !el.length) return r.textContent = 'Nothing to send. These families have texts and email turned off, or no phone or email on file.';
   const vl = test ? [] : tl.filter(f => f.tx === 'voice'), cl = test ? tl : tl.filter(f => f.tx !== 'voice');
   const vBad = vl.filter(f => vOver(fill(f)));
-  if (vBad.length) return r.textContent = 'Too long for Voice (' + fill(vBad[0]).length + ' of ' + vLim(fill(vBad[0])) + ' characters). Shorten it, or send the Voice families from Cell.';
+  if (vBad.length) return r.textContent = 'Too long for Voice, even as 3 texts (' + vClean(fill(vBad[0])).length + ' characters). Shorten it, or send the Voice families from Cell.';
   if (test && tl.length && !to) return r.textContent = 'Test mode is on. Type a test phone number first.';
   const what = [tl.length && tl.length + ' text' + (tl.length === 1 ? '' : 's') + (vl.length ? ' (' + vl.length + ' from Voice)' : ''), el.length && el.length + ' email' + (el.length === 1 ? '' : 's')].filter(Boolean).join(' + ');
   if (!confirm(test ? 'TEST: send ' + what + ' as samples (' + [tl.length && 'texts to ' + to, el.length && 'emails to ' + myEmail].filter(Boolean).join(', ') + ')?' : 'Send ' + what + ' for real?')) return;
@@ -1705,7 +1724,7 @@ async function cmSend() {
   for (const [i, f] of vl.entries()) {
     if (i) await new Promise(ok => setTimeout(ok, 3000));
     r.textContent = 'Sending from Voice ' + (i + 1) + ' of ' + vl.length + '…';
-    const v = await sb.functions.invoke('voice-send', { body: { to: f.phone, student_id: f.sid, family: f.parent, text: fill(f), batch } }).catch(() => ({}));
+    const v = await sb.functions.invoke('voice-send', { body: { to: f.phone, student_id: f.sid, family: f.parent, text: vClean(fill(f)), batch } }).catch(() => ({}));
     if (v && v.data && v.data.ok) sent++; else fb.push(f);
   }
   if (fb.length) {
@@ -4128,7 +4147,7 @@ function soCount() {
   const t = pk.filter(w => via !== 'email' && w.parent_phone), e = pk.filter(w => via !== 'text' && okMail(w.parent_email)), v = t.filter(soIsV);
   $('so_will').textContent = pk.length ? 'Will send: ' + (t.length - v.length) + ' text' + (t.length - v.length === 1 ? '' : 's') + ' from cell' + (soVoiceOn() ? ' · ' + v.length + ' from Voice' : '') + ' · ' + e.length + ' email' + (e.length === 1 ? '' : 's') : '';
   const long = v.map(soVText).sort((a, b) => b.length - a.length)[0] || '';
-  $('so_vwarn').innerHTML = long && vOver(long) ? `<div class="msg err" style="margin:4px 0">Too long for Voice: ${long.length} of ${vLim(long)} characters${vLim(long) === 70 ? ' (an emoji, curly quote or long dash drops the limit to 70)' : ''}. Google Voice would cut it off. Shorten it, or <a href="#" onclick="soVoiceToCell();return false" style="color:#A32D2D;font-weight:600">send the ${v.length} Voice famil${v.length === 1 ? 'y' : 'ies'} from Cell</a>.</div>` : '';
+  $('so_vwarn').innerHTML = vNote(long, v.length, 'soVoiceToCell');
 }
 // Voice = Flip Lab only, Text or Both picked
 const soVoiceOn = () => !HAND() && viaGet('so_via') !== 'email';
@@ -4168,7 +4187,7 @@ async function sendOpening() {
   const tpl = $('so_msg').value; if (!tpl.includes('{link}')) { r.className = 'msg err'; r.textContent = 'Keep {link} in the message so they can claim it.'; return; }
   let vl = picks.filter(w => hasT(w) && soIsV(w));
   const vBad = vl.filter(w => vOver(soVText(w)));
-  if (vBad.length) { if (!confirm('Too long for Voice: ' + soVText(vBad[0]).length + ' of ' + vLim(soVText(vBad[0])) + ' characters. Google Voice would cut it off.\n\nSend the Voice families from your cell instead?')) return; vl = []; }
+  if (vBad.length) { if (!confirm('Too long for Voice, even as 3 texts (' + vClean(soVText(vBad[0])).length + ' characters).\n\nSend the Voice families from your cell instead?')) return; vl = []; }
   const nt = picks.filter(hasT).length, ne = picks.filter(hasE).length, nv = vl.length;
   if (!confirm('Send ' + (many ? s.length + ' openings' : 'this opening') + ' to ' + picks.length + ' famil' + (picks.length === 1 ? 'y' : 'ies') + '? (' + [nt && nt + ' text' + (nt === 1 ? '' : 's') + (nv ? ': ' + (nt - nv) + ' from cell, ' + nv + ' from Voice' : ''), ne && ne + ' email' + (ne === 1 ? '' : 's')].filter(Boolean).join(' + ') + ')')) return;
   $('so_send').disabled = true; r.className = 'msg'; r.textContent = 'Sending…';
@@ -4198,7 +4217,7 @@ async function sendOpening() {
   for (const [i, w] of vl.entries()) {
     if (i) await new Promise(ok => setTimeout(ok, 3000));
     r.textContent = 'Sending from Voice ' + (i + 1) + ' of ' + vl.length + '…';
-    const v = await sb.functions.invoke('voice-send', { body: { to: w.parent_phone, student_id: w.student_id, family: w.parent_name || w.student_name, text: body(w, tBase, true), batch: stamp } }).catch(() => ({}));
+    const v = await sb.functions.invoke('voice-send', { body: { to: w.parent_phone, student_id: w.student_id, family: w.parent_name || w.student_name, text: vClean(body(w, tBase, true)), batch: stamp } }).catch(() => ({}));
     if (v && v.data && v.data.ok) sent++; else fb.push(w);
   }
   if (fb.length) {
@@ -4441,13 +4460,13 @@ async function msSend() {
     }
   }
   let voice = $('ms_line').value === 'Voice';
-  if (voice && vOver(text)) { if (!confirm('Too long for Voice: ' + text.length + ' of ' + vLim(text) + ' characters. Google Voice would cut it off.\n\nSend from your cell instead?')) return; voice = false; }
-  if (!confirm('Text this to ' + x.name + ' at ' + fmtPhone(x.phone) + ' from your ' + (voice ? 'Google Voice number' : 'cell') + '?\n\n' + text)) return;
+  if (voice && vOver(text)) { if (!confirm('Too long for Voice, even as 3 texts (' + vClean(text).length + ' characters).' + vEmo(text) + '\n\nSend from your cell instead?')) return; voice = false; }
+  if (!confirm('Text this to ' + x.name + ' at ' + fmtPhone(x.phone) + ' from your ' + (voice ? 'Google Voice number' + (vParts(text) > 1 ? ' as ' + vParts(text) + ' texts' : '') : 'cell') + '?\n\n' + text)) return;
   const b = $('ms_send'); b.disabled = true; b.textContent = 'Sending…';
   const sid = [...x.list].reverse().find(r => r.student_id)?.student_id || null;
   let err = null;
   if (voice) {
-    const v = await sb.functions.invoke('voice-send', { body: { to: x.phone, student_id: sid, family: x.name, text } });
+    const v = await sb.functions.invoke('voice-send', { body: { to: x.phone, student_id: sid, family: x.name, text: vClean(text) } });
     if (v.error || !v.data?.ok) { err = v.data?.error || v.error?.message || 'unknown error';
       if (confirm('Voice didn\'t send: ' + err + '\n\nSend from your cell instead?')) { voice = false; err = null; } }
   }
