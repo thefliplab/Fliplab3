@@ -87,6 +87,28 @@ async function listVoice(user: string, pw: string) {
   } finally { c.close(); }
 }
 
+// Google Voice cuts long texts: 160 characters, or 70 with an emoji / curly quote / long dash.
+// Longer texts go out as up to 3 parts marked (1/2), (2/2). Splits at spaces only, so links stay whole.
+const MAX_PARTS = 3, PART_GAP_MS = 4000;
+const vLim = (s: string) => /[^\n\r\x20-\x7E]/.test(s) ? 70 : 160;
+function splitVoice(text: string): string[] | null {
+  const lim = vLim(text);
+  if (text.length <= lim) return [text];
+  const room = lim - 6;                                      // space for "(1/2) "
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > room) {
+    const head = rest.slice(0, room + 1);
+    const cut = Math.max(head.lastIndexOf(" "), head.lastIndexOf("\n"));
+    if (cut <= 0) return null;                               // one word or link too long for a part
+    parts.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+    if (parts.length >= MAX_PARTS) return null;
+  }
+  if (rest) parts.push(rest);
+  return parts.map((p, i) => `(${i + 1}/${parts.length}) ${p}`);
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const user = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: req.headers.get("Authorization") || "" } } });
@@ -103,12 +125,23 @@ Deno.serve(async (req) => {
     if (b.check) { const v = await findVoice(gmail, pw, d10(b.check)); return json({ ok: !!v }); }
     const p10 = d10(b.to), text = String(b.text || "").trim();
     if (p10.length !== 10 || !text) return json({ error: "Bad phone or empty text" }, 400);
+    const parts = splitVoice(text);
+    if (!parts) return json({ ok: false, error: "Too long for Voice, even as 3 texts. Shorten it or send from your cell." });
     const v = await findVoice(gmail, pw, p10);
     if (!v) return json({ ok: false, error: "No Voice text from this family in the last 30 days — send from your cell instead." });
     const client = new SMTPClient({ connection: { hostname: "smtp.gmail.com", port: 465, tls: true, auth: { username: gmail, password: pw.replace(/\s/g, "") } } });
-    await client.send({ from: gmail, to: v.from, subject: v.subj.startsWith("Re:") ? v.subj : "Re: " + v.subj, content: text,
-      headers: v.msgId ? { "In-Reply-To": v.msgId, "References": v.msgId } : undefined });
-    await client.close();
+    let done = 0;
+    try {
+      for (const part of parts) {
+        if (done) await new Promise((r) => setTimeout(r, PART_GAP_MS));
+        await client.send({ from: gmail, to: v.from, subject: v.subj.startsWith("Re:") ? v.subj : "Re: " + v.subj, content: part,
+          headers: v.msgId ? { "In-Reply-To": v.msgId, "References": v.msgId } : undefined });
+        done++;
+      }
+    } catch (e) {
+      if (!done) throw e;
+      return json({ ok: false, error: `Only part ${done} of ${parts.length} sent: ` + String((e as Error).message || e).slice(0, 200) });
+    } finally { try { await client.close(); } catch (_) { /* */ } }
     const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     await db.from("text_log").insert({ gym_id: gym, direction: "OUT", phone: p10, student_id: b.student_id || null, family_name: b.family || null,
       body: text, status: "Sent (Voice)", received_at: new Date().toISOString(), extra: b.batch ? { line: "Voice", batch: b.batch } : { line: "Voice" } });
