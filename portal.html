@@ -38,7 +38,7 @@ input.code{letter-spacing:10px;text-align:center;font-family:'DM Mono',monospace
 body.adminview .vbar{display:flex}
 body.adminview #bOut{display:none}
 body.adminview input,body.adminview textarea{pointer-events:none;opacity:.5}
-body.adminview :is(#bExtra,#bMsgSend,#bMsgClear,#bXs,#bFamEdit,#bWavSign,[data-q],[data-cancel],[data-move],[data-undo],[data-enroll],[data-leave],[data-rsvp],[data-clinic],[data-xt]){opacity:.35;cursor:not-allowed}
+body.adminview :is(#xBook,#sCancel,#sMove,#bMsgSend,#bMsgClear,#bXs,#bFamEdit,#bWavSign,[data-q],[data-undo],[data-enroll],[data-leave],[data-rsvp],[data-clinic],[data-xt]){opacity:.35;cursor:not-allowed}
 .link{background:none;border:none;color:var(--blue-light);font-size:14px;padding:12px 0 0;cursor:pointer;font-family:'DM Sans',sans-serif}
 .msg{font-size:14px;margin-top:10px;min-height:18px}
 .msg.err{color:var(--bad)} .msg.ok{color:var(--ok)}
@@ -938,7 +938,7 @@ document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => show(b.dat
 if (VIEW) {
   document.body.classList.add('adminview');
   $('bVExit').onclick = () => { if (window.opener) window.close(); else location.href = 'index.html'; };
-  const BLOCK = '#bExtra,#bMsgSend,#bMsgClear,#bXs,#bFamEdit,#bWavSign,#bOut,[data-q],[data-cancel],[data-move],[data-undo],[data-enroll],[data-leave],[data-rsvp],[data-clinic],[data-xt]';
+  const BLOCK = '#xBook,#sCancel,#sMove,#bMsgSend,#bMsgClear,#bXs,#bFamEdit,#bWavSign,#bOut,[data-q],[data-undo],[data-enroll],[data-leave],[data-rsvp],[data-clinic],[data-xt]';
   document.addEventListener('click', e => {
     if (!e.target.closest || !e.target.closest(BLOCK)) return;
     e.preventDefault(); e.stopImmediatePropagation();
