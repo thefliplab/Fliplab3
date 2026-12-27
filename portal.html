@@ -67,7 +67,7 @@ body.adminview :is(#bExtra,#bMsgSend,#bMsgClear,#bXs,#bFamEdit,#bWavSign,[data-q
 body.in .wrap{padding-bottom:90px}
 .sheetBg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10;align-items:flex-end;justify-content:center}
 .sheetBg.on{display:flex}
-.sheetBox{background:var(--card);border:1px solid var(--line);border-radius:10px 10px 0 0;width:100%;max-width:440px;padding:20px 18px calc(22px + env(safe-area-inset-bottom))}
+.sheetBox{background:var(--card);border:1px solid var(--line);border-radius:10px 10px 0 0;width:100%;max-width:440px;max-height:90vh;max-height:90dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:20px 18px calc(22px + env(safe-area-inset-bottom))}
 .slots{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
 .slots button{background:var(--surface);border:1px solid var(--line);color:var(--white);border-radius:4px;padding:13px 6px;font-size:15px;font-family:'DM Sans',sans-serif;cursor:pointer}
 .slots button.sel{border-color:var(--blue);background:rgba(30,140,255,.16)}
