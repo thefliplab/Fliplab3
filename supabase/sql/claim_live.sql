@@ -101,3 +101,13 @@ end $$;
 
 revoke execute on function public.claim_busy(uuid, date), public.claim_open_slots(uuid, date, text) from public, anon, authenticated;
 grant execute on function public.claim_live(text), public.claim_live_take(text, text, text) to anon, authenticated;
+
+-- One-spot links (claim_take): a lesson MOVED into the time now counts as taken too (before: only one-time adds).
+-- Edits the live function in place so nothing else in it changes; stops if the expected line isn't there.
+do $do$
+declare d text := pg_get_functiondef('public.claim_take(text)'::regprocedure); n text;
+begin
+  n := replace(d, 'week_start = c.week_start::date and type = ''Add''', 'week_start = c.week_start::date and type in (''Add'', ''Move'')');
+  if n = d then raise exception 'claim_take: line not found, nothing changed'; end if;
+  execute n;
+end $do$;
