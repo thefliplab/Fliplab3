@@ -52,7 +52,7 @@ function showMany(i, head) {
 }
 let cur = null, curHead = '';
 function show(i) {
-  if (i && i.opts && i.opts.length > 1) { cur = i; curHead = `<div class="gym">${esc(i.gym || 'Flip Lab')}</div>`; return showMany(i, curHead); }
+  if (i && i.opts && (i.live || i.opts.length > 1)) { cur = i; curHead = `<div class="gym">${esc(i.gym || 'Flip Lab')}</div>`; return showMany(i, curHead); }
   const head = `<div class="gym">${esc(i.gym || 'Flip Lab')}</div>`;
   const when = `<div class="when">${esc((i.day || '').slice(0, 3))} ${esc(i.date || '')} · ${esc(i.time || '')}</div><div class="sub">${esc(i.coach || '')} · 30 min · ${esc(i.price || '')} · this week only</div>`;
   let body;
@@ -64,18 +64,23 @@ function show(i) {
   else body = `<div class="box no">This link isn't valid.</div>`;
   document.getElementById('c').innerHTML = head + body;
 }
+// claim_live = a link with several times always shows what's open right now (null for a one-spot link → the old lookups below)
 // claim_opts = this family's other spots from the same send (null for a one-spot link, or if the lookup isn't there)
-async function info() { const [r, o] = await Promise.all([sb.rpc('claim_info', { t }), sb.rpc('claim_opts', { t })]);
+async function info() { const l = await sb.rpc('claim_live', { t }); if (!l.error && l.data) return l.data;
+  const [r, o] = await Promise.all([sb.rpc('claim_info', { t }), sb.rpc('claim_opts', { t })]);
   if (r.error) return { state: 'missing' }; const d = r.data || {}; if (!o.error && Array.isArray(o.data) && o.data.length > 1) d.opts = o.data; return d; }
 async function load() { show(await info()); }
 async function claim() {
   const b = document.getElementById('go'); b.disabled = true; b.textContent = 'Claiming…';
-  const tk = pick || t, r = await sb.rpc('claim_take', { t: tk });
+  const live = cur && cur.live, [d, tm] = (pick || '').split('|');
+  const r = live ? await sb.rpc('claim_live_take', { t, p_day: d, p_time: tm }) : await sb.rpc('claim_take', { t: pick || t });
   if (r.error) { b.disabled = false; b.textContent = 'Try again'; return; }
   if (pick) { lastMsg = r.data && r.data.state === 'won' ? '' : 'Sorry, that one was just taken. Pick another.'; return show(await info()); }
   show(r.data);
 }
 load();
+// Coming back to a page left open: check for new and taken times again
+document.addEventListener('visibilitychange', async () => { const b = document.getElementById('go'); if (document.hidden || !cur || !cur.live || (b && b.textContent === 'Claiming…')) return; lastMsg = ''; show(await info()); });
 </script>
 <script>document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('button,a.btn'); if (!b || b.disabled) return; b.classList.add('fl-tap'); setTimeout(() => b.classList.remove('fl-tap'), 350); }, true);</script>
 </body>
