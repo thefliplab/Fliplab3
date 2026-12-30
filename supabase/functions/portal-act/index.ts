@@ -8,6 +8,9 @@
 //   { action: 'extra_options', student_id }              → { weeks: [{ ws, slots: [{ day, time, date }] }], price, coach }  30-min one-time openings, main coach, this + next week; used:true = already has one that week (limit 1)
 //   { action: 'extra_book', student_id, ws, day, time, ok_once } → { ok }  saved as a one-week Add (drop-in), never weekly
 //   { action: 'undo',    ex_id }                         → { ok }  (only the parent's own change, before the lesson)
+// Siblings who share a lesson (newer portal sends pair:1): options also returns partners [{ lesson_id, student_id, first_name }] and slots a
+// brother/sister already moved to (join: name). cancel / move with both:1 change every sibling in that lesson together (one alert);
+// the rows share extra.both, and undo puts all of them back. Never touches another family's kid.
 //   { action: 'classes' }                                → { classes, clinics }  the kids' weekly classes (enrolled / waitlisted) + upcoming clinics
 //   { action: 'rsvp', schedule_id, student_id, ws, answer } → { ok }  answer 'yes' | 'no' | null (no text to Steve; shows on Schedule)
 //   { action: 'class_enroll', schedule_id, student_id }  → { ok }  waitlisted kid takes an open spot right away
@@ -207,6 +210,7 @@ Deno.serve(async (req) => {
           status: p.status, kind: p.exType || "", past: mins <= 0,
           can_change: !!baseId && (!ex || ex.type === "PriceOverride") && mins > 0 && p.status !== "Cancelled",
           undo_id: mine && ex.status === "Active" && minsUntil(ws, ex.base_day || p.bday, ex.base_time || p.btime) > 0 && (p.exType !== "Move" || mins > 0) ? ex.id : null,
+          undo_both: mine && !!ex.extra?.both && exs.some(e => e.id !== ex.id && e.status === "Active" && e.extra?.both === ex.extra.both && kidIds.has(e.student_id)),
           late: !!ex?.extra?.late, from: p.exType === "Move" ? { day: p.bday, time: p.btime } : null };
       }).filter(it => it.kind !== "MoveOrigin").sort((a, c) => a.date.localeCompare(c.date) || timeVal(a.time) - timeVal(c.time));
       weeks.push({ ws, items });
@@ -241,31 +245,53 @@ Deno.serve(async (req) => {
     if (mins <= 0) return J({ error: "That lesson already started." });
     const late = mins < cancelHrs * 60;
 
-    if (b.action === "options") return J({ slots: await openSlots(ws, p.coach, rows), late, cancel_hrs: cancelHrs });
+    // Brothers/sisters in this same lesson that week (own kids only, nothing changed yet that week)
+    const sibs = b.pair && !old ? rows.filter(r => r.id !== p.id && r.student_id !== p.student_id && kidIds.has(r.student_id) && !r.exType && r.status !== "Cancelled"
+      && r.day === p.day && r.time === p.time && r.coach === p.coach && myLesson(r.id)) : [];
+    // Open times, plus the time a brother/sister from this lesson already moved to (only if no other family is in it)
+    const moveSlots = async () => {
+      const open: any[] = await openSlots(ws, p.coach, rows);
+      if (!b.pair) return open;
+      for (const r of rows) {
+        if (r.exType !== "Move" || r.status === "Cancelled" || r.student_id === p.student_id || !kidIds.has(r.student_id) || r.coach !== p.coach || r.bday !== p.day || r.btime !== p.time) continue;
+        if (minsUntil(ws, r.day, r.time) <= 60 || open.some(s => s.day === r.day && s.time === r.time)) continue;
+        if (rows.some(x => x.status !== "Cancelled" && x.day === r.day && x.time === r.time && (!x.coach || x.coach === "TBD" || x.coach === r.coach) && (!kidIds.has(x.student_id) || x.student_id === p.student_id))) continue;
+        open.unshift({ day: r.day, time: r.time, join: kids.find(k => k.id === r.student_id)?.first_name || "" });
+      }
+      return open;
+    };
+
+    if (b.action === "options") return J({ slots: await moveSlots(), late, cancel_hrs: cancelHrs,
+      ...(b.pair ? { partners: sibs.map(r => ({ lesson_id: r.id, student_id: r.student_id, first_name: kids.find(k => k.id === r.student_id)?.first_name || "" })) } : {}) });
+    if (b.both && !sibs.length) return J({ error: "Those lessons changed. Close this and try again." });
 
     const base = { gym_id: gym, lesson_id: L.id, student_id: L.student_id, student_name: L.student_name, coach: p.coach, base_day: p.day, base_time: p.time,
       week_start: ws, original_date: dateOf(ws, p.day), status: "Active", created_at: new Date().toISOString() };
+    const group = b.both ? sibs : [], tag = group.length ? { both: crypto.randomUUID() } : {};
+    const who = [L.student_id, ...group.map(r => r.student_id)].map(kidName).join(" + ");
+    // One row per kid, saved together (all or nothing)
+    const forAll = (o: any) => [base, ...group.map(r => ({ ...base, lesson_id: r.id, student_id: r.student_id, student_name: myLesson(r.id).student_name }))]
+      .map(x => ({ ...x, ...o, id: crypto.randomUUID(), extra: { by: "parent", late, phone: acct!.phone, ...tag } }));
     if (b.action === "cancel") {
       if (late && !b.ok_late) return J({ late: true, cancel_hrs: cancelHrs });
       if (old) {   // a price change doesn't matter once cancelled
         const { error: oe } = await db.from("schedule_exceptions").update({ status: "Deleted" }).eq("id", old.id);
         if (oe) return J({ error: "Couldn't save. Try again." }, 500);
       }
-      const { error } = await db.from("schedule_exceptions").insert({ ...base, id: crypto.randomUUID(), type: "Cancel", notes: "Cancelled by parent (portal)" + (late ? " — LATE" : ""),
-        extra: { by: "parent", late, phone: acct.phone } });
+      const { error } = await db.from("schedule_exceptions").insert(forAll({ type: "Cancel", notes: "Cancelled by parent (portal)" + (late ? " — LATE" : "") }));
       if (error) return J({ error: "Couldn't save. Try again." }, 500);
-      await notify(`Parent portal: ${kidName(L.student_id)} CANCELLED ${nice(ws, p.day, p.time)}${late ? ` — LATE (under ${cancelHrs} hrs)` : ""}`);
+      await notify(`Parent portal: ${who} CANCELLED ${nice(ws, p.day, p.time)}${late ? ` — LATE (under ${cancelHrs} hrs)` : ""}`);
       return J({ ok: true });
     }
     // move
     const day = String(b.day || ""), time = String(b.time || "");
     if (old) return J({ error: "That week has a special price. Text Coach Steve to move it." });
-    const ok = (await openSlots(ws, p.coach, rows)).some(s => s.day === day && s.time === time);
+    const ok = (await moveSlots()).some(s => s.day === day && s.time === time);
     if (!ok) return J({ error: "That time was just taken. Pick another." });
-    const { error } = await db.from("schedule_exceptions").insert({ ...base, id: crypto.randomUUID(), type: "Move", new_day: day, new_time: time, new_coach: p.coach,
-      notes: "Moved by parent (portal)" + (late ? " — LATE" : ""), extra: { by: "parent", late, phone: acct.phone } });
+    const { error } = await db.from("schedule_exceptions").insert(forAll({ type: "Move", new_day: day, new_time: time, new_coach: p.coach,
+      notes: "Moved by parent (portal)" + (late ? " — LATE" : "") }));
     if (error) return J({ error: "Couldn't save. Try again." }, 500);
-    await notify(`Parent portal: ${kidName(L.student_id)} MOVED ${nice(ws, p.day, p.time)} → ${nice(ws, day, time)}${late ? " (late notice)" : ""}`);
+    await notify(`Parent portal: ${who} MOVED ${nice(ws, p.day, p.time)} → ${nice(ws, day, time)}${late ? " (late notice)" : ""}`);
     return J({ ok: true });
   }
 
@@ -409,16 +435,23 @@ Deno.serve(async (req) => {
     if ((ex.type === "Cancel" || ex.type === "Move") && isOff(await daysOff(ex.week_start), dateOf(ex.week_start, ex.base_day), ex.coach)) return J({ error: "That day is a day off. Text Coach Steve." });
     if (minsUntil(ex.week_start, ex.base_day, ex.base_time) <= 0 || (ex.type === "Move" && minsUntil(ex.week_start, ex.new_day, ex.new_time) <= 0)) return J({ error: "Too late to undo. Text Coach Steve." });
     if (ex.type === "Add" && minsUntil(ex.week_start, ex.new_day, ex.new_time) < cancelHrs * 60) return J({ error: `Under ${cancelHrs} hours away. Text Coach Steve to cancel.` });
+    // Siblings changed together go back together
+    let grp: any[] = [ex];
+    if (b.pair && ex.extra?.both) {
+      const { data: more } = await db.from("schedule_exceptions").select("*").eq("gym_id", gym).eq("week_start", ex.week_start).eq("status", "Active").eq("extra->>both", ex.extra.both);
+      grp = [ex, ...(more || []).filter(e => e.id !== ex.id && kidIds.has(e.student_id) && !e.extra?.days_off)];
+    }
+    const grpKids = new Set(grp.map(e => e.student_id));
     // Getting the old spot back: make sure nobody took it meanwhile (Openings / drop-in)
     if (ex.type === "Cancel" || ex.type === "Move") {
       // taken = another kid was dropped in / moved into the old spot that week (regular shared partners were there already)
       const { rows } = await week(ex.week_start);
-      const taken = rows.some(p => p.status !== "Cancelled" && p.day === ex.base_day && p.time === ex.base_time && p.student_id !== ex.student_id && (p.exType === "Add" || p.exType === "Move"));
+      const taken = rows.some(p => p.status !== "Cancelled" && p.day === ex.base_day && p.time === ex.base_time && !grpKids.has(p.student_id) && (p.exType === "Add" || p.exType === "Move"));
       if (taken) return J({ error: "Someone already took that spot. Text Coach Steve." });
     }
-    const { error: ue } = await db.from("schedule_exceptions").update({ status: "Deleted" }).eq("id", ex.id);
+    const { error: ue } = await db.from("schedule_exceptions").update({ status: "Deleted" }).in("id", grp.map(e => e.id));
     if (ue) return J({ error: "Couldn't undo. Try again or text Coach Steve." }, 500);
-    await notify(`Parent portal: ${kidName(ex.student_id)} UNDID their ${ex.type === "Cancel" ? "cancel" : ex.type === "Add" ? "one-time extra lesson" : "move"} — back on ${nice(ex.week_start, ex.base_day, ex.base_time)}`);
+    await notify(`Parent portal: ${[...grpKids].map(kidName).join(" + ")} UNDID their ${ex.type === "Cancel" ? "cancel" : ex.type === "Add" ? "one-time extra lesson" : "move"} — back on ${nice(ex.week_start, ex.base_day, ex.base_time)}`);
     return J({ ok: true });
   }
 
