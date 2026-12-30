@@ -592,11 +592,8 @@ function whoPick(it, r, onChange) {
 function soloNote(it, r, who, move, pick) {
   const el = $('sSolo'); if (!el) return;
   const ps = r.partners || [], sibLeft = ps.length === 1 && r.mates === 1;   // the brother/sister would be alone too
-  let t = '';
-  if (r.solo && !who.all && !(pick && pick.join)) {
-    if (move) t = sibLeft ? `If only one kid moves, they are no longer sharing. Each one is a private lesson at ${r.solo} that week.` : `Moving by yourself makes this a private lesson at ${r.solo} that week.`;
-    else if (sibLeft) t = `With only one kid coming, ${kidFirst((who.id === it.id ? ps[0] : it).student_id)}'s lesson becomes a private lesson at ${r.solo} that week.`;
-  }
+  const show = r.solo && !who.all && !(pick && pick.join) && (move || sibLeft);
+  const t = show ? `Heads up: a lesson with one student is ${r.solo} that week.` : '';
   el.innerHTML = t ? `<div class="warnbox">${esc(t)}</div>` : '';
 }
 
