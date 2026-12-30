@@ -7,6 +7,8 @@
 //   { action: 'move',    lesson_id, ws, day, time }      → { ok }
 //   { action: 'extra_options', student_id }              → { weeks: [{ ws, slots: [{ day, time, date }] }], price, coach }  30-min one-time openings, main coach, this + next week; used:true = already has one that week (limit 1)
 //   { action: 'extra_book', student_id, ws, day, time, ok_once } → { ok }  saved as a one-week Add (drop-in), never weekly
+//     newer portal sends who:1 on both: options also returns kids [{ id, first_name, used: [ws] }], shared_price and per week join [{ day, time, date, first_name }]
+//     (times a brother/sister already booked, no other family in them); book with both:1 = every kid in one Shared slot, one alert, same extra.both → undo removes all
 //   { action: 'undo',    ex_id }                         → { ok }  (only the parent's own change, before the lesson)
 // Siblings who share a lesson (newer portal sends pair:1): options also returns partners [{ lesson_id, student_id, first_name }] and slots a
 // brother/sister already moved to (join: name). cancel / move with both:1 change every sibling in that lesson together (one alert);
@@ -306,32 +308,49 @@ Deno.serve(async (req) => {
     if (!kidIds.has(sid)) return J({ error: "Pick a student." });
     const wk2 = [thisMon, addDays(thisMon, 7)];
     // Limit: 1 portal extra lesson per kid per week (cancelled ones don't count)
-    const { data: had } = await db.from("schedule_exceptions").select("week_start").eq("gym_id", gym).eq("student_id", sid)
+    const { data: had } = await db.from("schedule_exceptions").select("week_start,student_id").eq("gym_id", gym).in("student_id", [...kidIds])
       .eq("type", "Add").eq("status", "Active").eq("extra->>extra_lesson", "true").in("week_start", wk2);
-    const usedWk = new Set((had || []).map(x => String(x.week_start)));
+    const usedBy = (id: string) => new Set((had || []).filter(x => x.student_id === id).map(x => String(x.week_start)));
+    const usedWk = usedBy(sid);
+    // One-time lessons a brother/sister already has that week, with nobody from another family in them → this kid can join
+    const joinSlots = (ws: string, rows: any[], notId = "") => {
+      const on = rows.filter(r => r.status !== "Cancelled"), out: any[] = [];
+      for (const r of on) {
+        if (r.exType !== "Add" || !kidIds.has(r.student_id) || r.student_id === notId || r.coach !== main || minsUntil(ws, r.day, r.time) <= 60) continue;
+        const here = on.filter(x => x.day === r.day && x.time === r.time && (!x.coach || x.coach === "TBD" || x.coach === r.coach));
+        if (here.some(x => !kidIds.has(x.student_id) || x.student_id === notId) || out.some(s => s.day === r.day && s.time === r.time)) continue;
+        out.push({ day: r.day, time: r.time, date: dateOf(ws, r.day), student_id: r.student_id, first_name: here.map(x => kids.find(k => k.id === x.student_id)?.first_name || "").join(" + ") });
+      }
+      return out;
+    };
     if (b.action === "extra_options") {
       const weeks = [];
       for (const ws of wk2) {
-        if (usedWk.has(ws)) { weeks.push({ ws, slots: [], used: true }); continue; }
+        if (!b.who && usedWk.has(ws)) { weeks.push({ ws, slots: [], used: true }); continue; }
         const { rows } = await week(ws);
-        weeks.push({ ws, slots: (await openSlots(ws, main, rows)).map(s => ({ ...s, date: dateOf(ws, s.day) })) });
+        weeks.push({ ws, slots: (await openSlots(ws, main, rows)).map(s => ({ ...s, date: dateOf(ws, s.day) })), ...(b.who ? { join: joinSlots(ws, rows) } : {}) });
       }
-      return J({ weeks, price: pf("30 min", "Solo"), coach: main, cancel_hrs: cancelHrs });
+      return J({ weeks, price: pf("30 min", "Solo"), coach: main, cancel_hrs: cancelHrs,
+        ...(b.who ? { shared_price: pf("30 min", "Shared"), kids: kids.map(k => ({ id: k.id, first_name: k.first_name, used: [...usedBy(k.id)] })) } : {}) });
     }
     const ws = String(b.ws || ""), day = String(b.day || ""), time = String(b.time || "");
     if (!wk2.includes(ws)) return J({ error: "Pick this week or next week." });
     if (!b.ok_once) return J({ error: "Check the box to confirm this is one time only." });
-    if (usedWk.has(ws)) return J({ error: "Already booked an extra lesson that week. Text Coach Steve if you need another." });
+    const ids = b.both && kids.length > 1 ? kids.map(k => k.id) : [sid];
+    const had1 = ids.filter(id => usedBy(id).has(ws));
+    if (had1.length) return J({ error: `${ids.length > 1 ? had1.map(kidName).join(" and ") + " already" : "Already"} booked an extra lesson that week. Text Coach Steve if you need another.` });
     const { rows } = await week(ws);
-    if (!(await openSlots(ws, main, rows)).some(s => s.day === day && s.time === time)) return J({ error: "That time was just taken. Pick another." });
-    const { error } = await db.from("schedule_exceptions").insert({ gym_id: gym, id: crypto.randomUUID(), type: "Add", lesson_id: null,
-      student_id: sid, student_name: kidName(sid), coach: main, base_day: day, base_time: time, new_day: day, new_time: time, new_coach: main,
-      week_start: ws, original_date: dateOf(ws, day), status: "Active", lesson_type: "Solo", created_at: new Date().toISOString(),
+    const join = b.who && ids.length === 1 && joinSlots(ws, rows, sid).some(s => s.day === day && s.time === time);
+    if (!join && !(await openSlots(ws, main, rows)).some(s => s.day === day && s.time === time)) return J({ error: "That time was just taken. Pick another." });
+    const tag = ids.length > 1 ? { both: crypto.randomUUID() } : {}, who = ids.map(kidName).join(" + ");
+    const { error } = await db.from("schedule_exceptions").insert(ids.map(id => ({ gym_id: gym, id: crypto.randomUUID(), type: "Add", lesson_id: null,
+      student_id: id, student_name: kidName(id), coach: main, base_day: day, base_time: time, new_day: day, new_time: time, new_coach: main,
+      week_start: ws, original_date: dateOf(ws, day), status: "Active", lesson_type: ids.length > 1 || join ? "Shared" : "Solo", created_at: new Date().toISOString(),
       notes: WL ? "One-time lesson booked by waitlist parent (portal)" : "One-time extra lesson booked by parent (portal)",
-      extra: { by: "parent", extra_lesson: true, phone: acct.phone, ...(WL ? { waitlist: true } : {}) } });
+      extra: { by: "parent", extra_lesson: true, phone: acct.phone, ...(WL ? { waitlist: true } : {}), ...tag } })));
     if (error) return J({ error: "Couldn't save. Try again." }, 500);
-    await notify(WL ? `Parent portal (waitlist): ${kidName(sid)} BOOKED A ONE-TIME lesson ${nice(ws, day, time)} (30 min)`
-      : `Parent portal: ${kidName(sid)} BOOKED A ONE-TIME extra lesson ${nice(ws, day, time)} (30 min)`);
+    await notify(WL ? `Parent portal (waitlist): ${who} BOOKED A ONE-TIME lesson ${nice(ws, day, time)} (30 min)`
+      : `Parent portal: ${who} BOOKED A ONE-TIME extra lesson ${nice(ws, day, time)} (30 min${ids.length > 1 ? ", together" : join ? ", sharing" : ""})`);
     return J({ ok: true });
   }
 
