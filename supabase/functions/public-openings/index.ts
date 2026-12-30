@@ -1,8 +1,8 @@
 // public-openings (verify_jwt OFF, read-only) — used by the website "This week only" section.
 // GET → { coach, price, weeks: [{ ws, slots: [{ day, time, date }] }] }
 // One-time openings this week + next: main coach, open that week (same rule as portal extra lessons),
-// but ONLY times a weekly lesson normally holds (a regular kid is away). Permanent openings are left out
-// (the website already shows those under Weekly spots). Flip Lab only. week.ts = copy of /week.js.
+// = times a weekly lesson normally holds (a regular kid is away) + open break/summer-only times. Regular-season permanent
+// openings are left out (the website already shows those under Weekly spots; signup_slots = regular season only). Flip Lab only. week.ts = copy of /week.js.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { buildWeek, timeVal, DAYS, priceFor } from "./week.ts";
 
@@ -57,6 +57,7 @@ Deno.serve(async (req) => {
       const holds = (rows: any[], s: any) => rows.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === "TBD" || sameCoach(p.coach, s.coach)));
       const md = ws.slice(5, 10);
       const ids = weekSeasonIds(seasons || [], md);
+      const baseId = [...(seasons || [])].sort((a, c) => (a.sort || 0) - (c.sort || 0))[0]?.id;   // regular season
       const seen = new Set<string>();
       const out = (slots || []).slice().sort((a, c) => ids ? ids.indexOf(a.season_id || (a.is_summer ? "fliplab:summer" : "fliplab:school")) - ids.indexOf(c.season_id || (c.is_summer ? "fliplab:summer" : "fliplab:school")) : 0).filter(s => {
         const sSe = s.season_id || (s.is_summer ? "fliplab:summer" : "fliplab:school");
@@ -68,7 +69,7 @@ Deno.serve(async (req) => {
         const dt = dateOf(ws, s.day);
         if ((offs || []).some(o => dt >= o.start_date && dt <= o.end_date && (!o.coach || sameCoach(o.coach, s.coach)))) return false;   // days off
         if (holds(live, s)) return false;          // taken this week
-        if (!holds(regular, s)) return false;      // permanent opening → shown as a weekly spot, not here
+        if (!holds(regular, s) && (!baseId || sSe === baseId)) { seen.add(k); return false; }   // regular permanent opening → shown as a weekly spot, not here
         seen.add(k); return true;
       }).sort((a, c) => DAYS.indexOf(a.day) - DAYS.indexOf(c.day) || timeVal(a.time) - timeVal(c.time))
         .map(s => ({ day: s.day, time: s.time, date: dateOf(ws, s.day) }));
