@@ -34,7 +34,7 @@
 // settings.portal_off / settings.portal_hide (tabs: lessons, classes, skills, message, account) turn the portal or tabs off.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
-import { buildWeek, timeVal, DAYS, priceFor } from "./week.ts";
+import { buildWeek, timeVal, DAYS, priceFor, coversTime, lapsTime } from "./week.ts";
 const HOSTS: Record<string, string> = { gmail: "smtp.gmail.com", yahoo: "smtp.mail.yahoo.com", aol: "smtp.aol.com" };
 const TAB_OF: Record<string, string> = { options: "lessons", cancel: "lessons", move: "lessons", undo: "lessons", extra_options: "lessons", extra_book: "lessons",
   classes: "classes", rsvp: "classes", class_enroll: "classes", waitlist_leave: "classes", clinic_signup: "classes",
@@ -172,7 +172,7 @@ Deno.serve(async (req) => {
       const k = s.day + "|" + s.time; if (seen.has(k)) return false;
       if (minsUntil(ws, s.day, s.time) <= 60) return false;            // past or starting within the hour
       if (isOff(offs, dateOf(ws, s.day), s.coach)) return false;       // coach's days off (vacation) — never an opening
-      if (live.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === "TBD" || sameCoach(p.coach, s.coach)))) return false;
+      if (live.some(p => p.day === s.day && coversTime(p, s.time) && (!p.coach || p.coach === "TBD" || sameCoach(p.coach, s.coach)))) return false;
       seen.add(k); return true;
     }).sort((a, c) => DAYS.indexOf(a.day) - DAYS.indexOf(c.day) || timeVal(a.time) - timeVal(c.time)).map(s => ({ day: s.day, time: s.time }));
   }
@@ -252,7 +252,9 @@ Deno.serve(async (req) => {
       && r.day === p.day && r.time === p.time && r.coach === p.coach && myLesson(r.id)) : [];
     // Open times, plus the time a brother/sister from this lesson already moved to (only if no other family is in it)
     const moveSlots = async () => {
-      const open: any[] = await openSlots(ws, p.coach, rows);
+      const open: any[] = (await openSlots(ws, p.coach, rows))
+        // a 45/60 min lesson only fits where the time it runs into is free too
+        .filter(s => !rows.some(x => x.status !== "Cancelled" && x.id !== p.id && x.day === s.day && (!x.coach || x.coach === "TBD" || x.coach === p.coach) && lapsTime(x, s.time, p.duration)));
       if (!b.pair) return open;
       for (const r of rows) {
         if (r.exType !== "Move" || r.status === "Cancelled" || r.student_id === p.student_id || !kidIds.has(r.student_id) || r.coach !== p.coach || r.bday !== p.day || r.btime !== p.time) continue;

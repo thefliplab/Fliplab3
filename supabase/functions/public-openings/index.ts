@@ -4,7 +4,7 @@
 // = times a weekly lesson normally holds (a regular kid is away) + open break/summer-only times. Regular-season permanent
 // openings are left out (the website already shows those under Weekly spots; signup_slots = regular season only). Flip Lab only. week.ts = copy of /week.js.
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { buildWeek, timeVal, DAYS, priceFor } from "./week.ts";
+import { buildWeek, timeVal, DAYS, priceFor, coversTime } from "./week.ts";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
 const json = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "public, max-age=60" } });
@@ -54,7 +54,7 @@ Deno.serve(async (req) => {
         db.from("days_off").select("coach,start_date,end_date").eq("gym_id", gym).lte("start_date", we).gte("end_date", ws)]);
       const live = (buildWeek(lessons || [], exs || [], ws, we) as any[]).filter(p => p.status !== "Cancelled");
       const regular = (buildWeek(lessons || [], [], ws, we) as any[]).filter(p => p.status !== "Cancelled");   // the normal week, no changes
-      const holds = (rows: any[], s: any) => rows.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === "TBD" || sameCoach(p.coach, s.coach)));
+      const holds = (rows: any[], s: any) => rows.some(p => p.day === s.day && coversTime(p, s.time) && (!p.coach || p.coach === "TBD" || sameCoach(p.coach, s.coach)));
       const md = ws.slice(5, 10);
       const ids = weekSeasonIds(seasons || [], md);
       const baseId = [...(seasons || [])].sort((a, c) => (a.sort || 0) - (c.sort || 0))[0]?.id;   // regular season

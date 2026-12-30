@@ -481,8 +481,8 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
       <div><label>Move to time</label><select id="lm_time"></select></div>
     </div>
     <div class="row2">
-      <div><label>Duration</label><select id="lm_duration"><option>30 min</option><option>45 min</option><option>60 min</option></select></div>
-      <div><label>Lesson type</label><select id="lm_type"><option>Solo</option><option>Shared</option><option>Group</option></select></div>
+      <div><label>Duration</label><select id="lm_duration" onchange="lmPriceSync()"><option>30 min</option><option>45 min</option><option>60 min</option></select></div>
+      <div><label>Lesson type</label><select id="lm_type" onchange="lmPriceSync()"><option>Solo</option><option>Shared</option><option>Group</option></select></div>
     </div>
     <label>Price per lesson</label><input id="lm_price" type="number" min="0" step="1">
     <div id="lm_priceHint" style="font-size:11px;color:#888;margin:-6px 0 10px"></div>
@@ -491,7 +491,7 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
       <div class="chk" style="margin:6px 0 0"><input type="checkbox" id="lm_movePartner" checked><label for="lm_movePartner" style="color:#185FA5">Also apply to partner</label></div></div>
     <div id="lm_scopeWrap">
       <label>Apply change to</label>
-      <select id="lm_scope" onchange="if (this.value === 'dates') { const sid = lmRow && lmRow.student_id; closeLesson(); if (sid) cdOpen(sid); return; } $('lm_startWrap').classList.toggle('hidden', this.value !== 'permanent')">
+      <select id="lm_scope" onchange="if (this.value === 'dates') { const sid = lmRow && lmRow.student_id; closeLesson(); if (sid) cdOpen(sid); return; } $('lm_startWrap').classList.toggle('hidden', this.value !== 'permanent'); lmPriceSync()">
         <option value="week">This week only</option><option value="permanent">Permanent (from start week forward)</option><option value="dates">Several dates… (comps, vacation)</option></select>
       <div id="lm_startWrap" class="hidden"><label>New schedule starts the week of</label><input type="date" id="lm_start">
         <div style="font-size:11px;color:#888;margin:-6px 0 10px">Earlier weeks are left alone.</div></div>
@@ -1500,7 +1500,7 @@ async function cmOpenFor(ws) {
   const live = buildWeek(L.data, X.data, ws, we).filter(p => p.status !== 'Cancelled'), seen = new Set(), now = new Date();
   const dt = day => addD(ws, DAYS.indexOf(day));
   const off = (date, coach) => (DO.data || []).some(o => date >= o.start_date && date <= o.end_date && doCoachOk(o.coach, coach));
-  const taken = s => live.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === 'TBD' || !s.coach || p.coach === s.coach));
+  const taken = s => live.some(p => p.day === s.day && coversTime(p, s.time) && (!p.coach || p.coach === 'TBD' || !s.coach || p.coach === s.coach));
   const past = s => { const t = new Date(dt(s.day) + 'T00:00:00'); t.setMinutes(timeVal(s.time)); return t < now; };
   return cmOpenCache[ws] = slotsForDate(S.data, ws)
     .filter(s => { const k = s.day + '|' + s.time; if (seen.has(k) || past(s) || taken(s) || off(dt(s.day), s.coach)) return false; seen.add(k); return true; })
@@ -2782,6 +2782,7 @@ function renderWeek() {
   const wlAdd = p => weekEx.some(e => e.type === 'Add' && 'EX_ONLY_' + e.id === p.id && (e.extra || {}).waitlist);   // booked from the waitlist portal
   const pills = p => (p.lesson_type === 'Shared' && !p.pair_id ? '<span class="tag t-shared">Shared</span>' : '')
     + (photo[p.student_id] === 'No' ? '<span class="tag t-nophoto">No Photo</span>' : photo[p.student_id] === 'Yes' ? '<span class="tag t-photo">Photo OK</span>' : '')
+    + (minsOf(p.duration) > 30 ? `<span class="tag t-ex">${esc(p.duration)}</span>` : '')
     + (p.exType === 'Move' ? '<span class="tag t-ex">Moved</span>' : p.exType === 'Add' ? '<span class="tag t-ex">This week</span>' + (portalAdd(p) ? '<span class="tag t-ex">Portal</span>' : '') + (wlAdd(p) ? '<span class="tag t-ex">Waitlist</span>' : '') : '');
   // Fill counts (main coach's slots only) + waitlist matches on open rows
   const wlOn = waitlist.filter(w => (w.extra || {}).Unsubscribed !== 'Yes'), fill = {};
@@ -2811,6 +2812,8 @@ function renderWeek() {
     list.forEach(slot => {
       html += clsOut(timeVal(slot.time));
       const ls = byTime[slot.time] || [];
+      // A 45/60 min lesson that started earlier is still going → this time isn't open
+      const over = weekRows.find(p => p.status !== 'Cancelled' && p.day === d.name && p.time !== slot.time && coversTime(p, slot.time) && (!slot.coach || !p.coach || p.coach === 'TBD' || p.coach === slot.coach));
       if (ls.length) {
         const groups = [], gi = {};
         ls.forEach(p => { const k = p.pair_id || ('solo:' + p.id); if (gi[k] === undefined) { gi[k] = groups.length; groups.push([]); } groups[gi[k]].push(p); });
@@ -2820,11 +2823,13 @@ function renderWeek() {
           } else html += row(g[0], true);
         });
         // Only another coach's lesson here → this slot is still open for the slot's coach
-        if (slot.coach && !ls.some(p => !p.coach || p.coach === 'TBD' || p.coach === slot.coach)) html += openRow(d, slot);
+        if (slot.coach && !over && !ls.some(p => !p.coach || p.coach === 'TBD' || p.coach === slot.coach)) html += openRow(d, slot);
       } else {
         const away = weekRows.find(p => p.day === d.name && p.time === slot.time && p.status === 'Cancelled');
         const sOff = offOn(ymd(d.date), slot.coach);
         if (sOff) { if (mine(slot)) fill[d.name].total--; html += `<div class="srow" style="background:#FAFAF7"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">Day off</span>${away ? `<b style="color:#999;text-decoration:line-through">${esc(away.student_name)}</b>` : ''}</div><div class="co">${esc((away && away.coach) || slot.coach)}</div></div>`; return; }
+        if (over) { const e = timeVal(over.time) + minsOf(over.duration);
+          html += `<div class="srow tap" style="background:#FAFAF7" onclick="openLesson('${esc(over.id)}')"><div class="tm">${esc(slot.time)}</div><div class="nm" style="color:#888">↳ ${esc(over.student_name)} until ${to12(Math.floor(e / 60) + ':' + String(e % 60).padStart(2, '0'))}</div><div class="co">${esc(over.coach || slot.coach)}</div></div>`; return; }
         if (away && mine(slot)) fill[d.name].away++;
         if (away) html += `<div class="srow away tap" onclick="openAway('${esc(away.id)}')"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">🏖 Away</span><b style="color:#92400E">${esc(away.student_name)}</b><i style="font-size:11px;color:#B45309">out this week</i>${mTag(wlOn.filter(w => matchesSlot(w, d.name, slot.time)).length)}${fitLine(wlOn, d.name, slot.time, 'Fits')}</div><div class="co">${esc(away.coach || slot.coach)}</div></div>`;
         else html += openRow(d, slot);
@@ -3061,7 +3066,15 @@ async function cdAfter() {
 }
 
 // ================= EDIT LESSON (port of 2.0 openMoveLesson / saveMoveLesson / cancelFromSchedule) =================
-let lmRow = null;
+let lmRow = null, lmAuto = 0;   // lmAuto = the price the pop-up filled in (anything else = Steve typed it)
+// Length or type changed → show the price that goes with it, unless a price was typed
+function lmPriceSync() {
+  const p = lmRow; if (!p || +$('lm_price').value !== lmAuto) return;
+  const dur = $('lm_duration').value, type = $('lm_type').value, was = p.duration || '30 min', perm = !addExId(p.id) && $('lm_scope').value === 'permanent';
+  lmAuto = dur === was && type === p.lesson_type ? priceNum(p)
+    : isSpecial(p) ? (perm ? priceNum(p) : +scalePrice(p.price, was, dur).slice(1)) : +priceFor(dur, type === 'Shared' ? 'Shared' : 'Solo').slice(1);
+  $('lm_price').value = lmAuto;
+}
 const TIMES = (() => { const a = []; for (let m = 8 * 60; m <= 21 * 60; m += 15) { const h = Math.floor(m / 60), mm = m % 60; a.push(((h + 11) % 12 + 1) + ':' + String(mm).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM')); } return a; })();
 const opts = (arr, cur) => [...new Set([cur, ...arr].filter(Boolean))].map(v => `<option${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
 const weekStartStr = () => ymd(weekDates()[0].date);
@@ -3087,7 +3100,7 @@ function openLesson(id) {
   $('lm_duration').value = p.duration || '30 min';
   $('lm_type').value = ['Solo','Shared','Group'].includes(p.lesson_type) ? p.lesson_type : 'Solo';
   $('lm_notes').value = p.notes || '';
-  $('lm_price').value = priceNum(p);
+  $('lm_price').value = lmAuto = priceNum(p);
   $('lm_priceHint').textContent = isSpecial(p) ? '★ Special price — kept even in a shared slot. Set it to the regular price to remove it.'
     : 'Regular price. Change it + choose Permanent to give this family a special price going forward.';
   const oneOff = !!addExId(p.id);
@@ -3102,11 +3115,11 @@ function openLesson(id) {
 }
 
 // Upsert one exception per lesson+week (same as 2.0 saveScheduleException)
-async function saveException(p, fields) {
+async function saveException(p, fields, dur) {   // dur = this week's length (kept in extra.Duration)
   const ws = weekStartStr(), cur = weekEx.find(e => e.lesson_id === p.id && e.type !== 'Add');
   const rec = { gym_id: gymId, lesson_id: p.id, student_id: p.student_id, student_name: p.student_name, coach: p.coach,
     base_day: p.bday, base_time: p.btime, week_start: ws, original_date: dateFor(p.bday), status: 'Active',
-    new_day: null, new_time: null, new_coach: null, ...fields };
+    new_day: null, new_time: null, new_coach: null, ...fields, ...(dur ? { extra: { ...((cur && cur.extra) || {}), Duration: dur } } : {}) };
   return cur ? sb.from('schedule_exceptions').update(rec).eq('id', cur.id) : sb.from('schedule_exceptions').insert({ ...rec, created_at: new Date().toISOString() });
 }
 
@@ -3133,15 +3146,26 @@ async function saveLesson() {
   const moved = ch.day !== p.day || ch.time !== p.time || ch.coach !== (p.coach || 'TBD');
   const exId = addExId(p.id);
   const newPrice = +$('lm_price').value, regular = +priceFor(ch.duration, ch.lesson_type === 'Shared' ? 'Shared' : 'Solo').slice(1);
-  const priceChanged = newPrice > 0 && newPrice !== priceNum(p);
+  const priceChanged = newPrice > 0 && newPrice !== lmAuto;
   if (priceChanged && (exId || $('lm_scope').value !== 'permanent'))
     return lmMsg(exId ? 'One-week lessons: use ★ Special price on the Payments tab.' : 'A price change needs "Permanent" (for just this week, use ★ Special price on the Payments tab).', true);
   // Special = a price different from the regular one; regular price clears it
   const special = priceChanged ? newPrice !== regular : isSpecial(p);
   ch.price = '$' + (priceChanged ? newPrice : special ? priceNum(p) : regular);
   ch.extra = { SpecialPrice: special ? 'Yes' : '' };
-  const other = ch.duration !== (p.duration || '30 min') || ch.lesson_type !== p.lesson_type || priceChanged;
-  $('lm_save').disabled = true; lmMsg('Saving…');
+  const durCh = ch.duration !== (p.duration || '30 min'), perm = !exId && $('lm_scope').value === 'permanent';
+  const group = [p, ...(!exId && $('lm_movePartner').checked ? partnersOf(p) : [])];
+  const other = durCh || ch.lesson_type !== p.lesson_type || priceChanged;
+  $('lm_save').disabled = true;
+  // A longer lesson that runs into someone else's time → ask first
+  if ((moved || durCh) && ch.day) {
+    lmMsg('Checking the time…');
+    const tk = await timeTaken(perm, mondayOf($('lm_start').value || weekStartStr()), ch.day, ch.time, ch.coach, ch.duration);
+    if (tk.error) { $('lm_save').disabled = false; return lmMsg(tk.error.message, true); }
+    const hit = tk.rows.filter(r => r.time !== ch.time && !group.some(g => g.id === r.id));
+    if (hit.length && !confirm(ch.day + ' ' + ch.time + ' for ' + ch.duration + ' runs into ' + takenTxt(hit, ch.time) + '.\n\nSave anyway?')) { $('lm_save').disabled = false; return lmMsg(''); }
+  }
+  lmMsg('Saving…');
   let res;
   // Every week ↔ every other week (this week = an "on" week); saved on the lesson itself (+ partner if ticked)
   const freq = $('lm_freq').value;
@@ -3151,7 +3175,9 @@ async function saveLesson() {
       if (res.error) { $('lm_save').disabled = false; return lmMsg(res.error.message, true); }
     }
   if (exId) {
-    res = await sb.from('schedule_exceptions').update({ new_day: ch.day, new_time: ch.time, new_coach: ch.coach, lesson_type: ch.lesson_type, notes: ch.notes }).eq('id', exId);
+    const ex = weekEx.find(e => e.id === exId) || {}, xx = ex.extra || {};
+    res = await sb.from('schedule_exceptions').update({ new_day: ch.day, new_time: ch.time, new_coach: ch.coach, lesson_type: ch.lesson_type, notes: ch.notes,
+      ...(durCh ? { extra: { ...xx, Duration: ch.duration, ...(xx.Price ? { Price: scalePrice(xx.Price, p.duration || '30 min', ch.duration) } : {}) } } : {}) }).eq('id', exId);
   } else if ($('lm_scope').value === 'permanent' && (moved || other)) {
     const start = mondayOf($('lm_start').value || weekStartStr());
     for (const r of [p, ...($('lm_movePartner').checked ? partnersOf(p) : [])]) {
@@ -3159,14 +3185,15 @@ async function saveLesson() {
       if (res.error) break;
     }
   } else {
-    if (ch.duration !== (p.duration || '30 min')) { $('lm_save').disabled = false; return lmMsg('Changing duration needs "Permanent".', true); }
-    // This week only: lesson type (Shared ↔ Solo) rides on the week's exception, so billing follows without touching the regular schedule
+    // This week only: day/time, length and lesson type all ride on the week's one exception, so billing follows without touching the regular schedule
     const typeCh = ch.lesson_type !== p.lesson_type;
-    if (moved) for (const r of [p, ...($('lm_movePartner').checked ? partnersOf(p) : [])]) {
-      res = await saveException(r, { type: 'Move', new_day: ch.day, new_time: ch.time, new_coach: ch.coach, notes: ch.notes, ...(r === p && typeCh ? { lesson_type: ch.lesson_type } : {}) });
+    for (const r of moved || durCh ? group : typeCh ? [p] : []) {
+      const move = moved || r.exType === 'Move', at = moved ? ch : r;
+      const type = (r === p && typeCh) || r.typeSet || r.exType === 'PriceOverride' ? (r === p ? ch.lesson_type : r.lesson_type) : null;
+      const dur = durCh ? ch.duration : r.baseDur ? r.duration : null;
+      res = await saveException(r, { ...(move ? { type: 'Move', new_day: at.day, new_time: at.time, new_coach: at.coach } : { type: 'PriceOverride' }), lesson_type: type, notes: ch.notes }, dur);
       if (res.error) break;
     }
-    else if (typeCh) res = await saveException(p, { type: 'PriceOverride', lesson_type: ch.lesson_type, notes: ch.notes });
     if ((!res || !res.error) && ch.notes !== (p.notes || null))
       res = await sb.from('private_lessons').update({ notes: ch.notes }).eq('id', p.id);
   }
@@ -3237,12 +3264,15 @@ function alBtn() {
     : 'Add every ' + day + ' from ' + niceD(addD(mondayOf($('al_start').value || weekStartStr()), DAYS.indexOf(day))).replace(/^\w+,? /, '');
 }
 // Who already has this day + time with this coach (that week, or from the start week on for a permanent lesson)
-async function alTaken(day, time, coach) {
-  if ($('al_scope').value === 'week') return { names: weekRows.filter(p => p.status !== 'Cancelled' && p.day === day && p.time === time && (p.coach || '') === coach).map(p => p.student_name) };
-  const start = mondayOf($('al_start').value || weekStartStr());
-  const { data, error } = await sb.from('private_lessons').select('student_name,coach,start_date,end_date').eq('day', day).eq('time', time).not('status', 'in', '("Cancelled","Dropped")');
-  return error ? { error } : { names: data.filter(l => (l.coach || '') === coach && runsBetween(l, start)).map(l => l.student_name) };
+const alTaken = (day, time, coach, dur) => timeTaken($('al_scope').value !== 'week', mondayOf($('al_start').value || weekStartStr()), day, time, coach, dur);
+// Lessons that overlap this day + time + length with this coach (perm = weekly lessons from that Monday on, else this week)
+async function timeTaken(perm, start, day, time, coach, dur) {
+  const hit = p => (p.coach || '') === coach && lapsTime(p, time, dur);
+  if (!perm) return { rows: weekRows.filter(p => p.status !== 'Cancelled' && p.day === day && hit(p)) };
+  const { data, error } = await sb.from('private_lessons').select('id,student_name,time,duration,coach,start_date,end_date').eq('gym_id', gymId).eq('day', day).not('status', 'in', '("Cancelled","Dropped")');
+  return error ? { error } : { rows: data.filter(l => hit(l) && runsBetween(l, start)) };
 }
+const takenTxt = (rows, time) => [...new Set(rows.map(r => r.student_name + (r.time === time ? '' : ' (' + r.time + ')')))].join(' and ');
 function alPrice() {
   const dur = $('al_duration').value, shared = !!alPick.partner;
   if (!alPriceTouched) $('al_priceIn').value = alRegular();
@@ -3258,18 +3288,18 @@ async function saveAdd() {
   const custom = alCustom();
   if ($('al_priceIn').value.trim() && custom === null && isNaN(parseFloat($('al_priceIn').value.replace(/[^0-9.]/g, '')))) return alMsg('Price should be a number.', true);
   $('al_save').disabled = true; alMsg('Checking the time…');
-  const tk = await alTaken(day, time, coach);
+  const tk = await alTaken(day, time, coach, dur);
   if (tk.error) { $('al_save').disabled = false; return alMsg(tk.error.message, true); }
-  if (tk.names.length && !confirm(day + ' ' + time + ' already has ' + [...new Set(tk.names)].join(' and ') + '.\n\nAdd ' + kids.map(name).join(' and ') + ' to the same time anyway?')) { $('al_save').disabled = false; return alMsg(''); }
+  if (tk.rows.length && !confirm(day + ' ' + time + (tk.rows.some(r => r.time === time) ? ' already has ' : ' for ' + dur + ' runs into ') + takenTxt(tk.rows, time) + '.\n\nAdd ' + kids.map(name).join(' and ') + ' anyway?')) { $('al_save').disabled = false; return alMsg(''); }
   alMsg('Saving…');
   let res;
-  // One-week lessons have no length of their own, so 45/60 min keeps its price and says the length in the notes
+  // One-week lesson longer than 30 min: length is saved on the week (extra.Duration), price follows from it
   const longWk = dur !== '30 min';
   if ($('al_scope').value === 'week') {
     // One-week lesson = Add exception (shows as "This week")
     res = await sb.from('schedule_exceptions').insert(kids.map(k => ({ gym_id: gymId, lesson_id: 'BASE_' + k.id + '_' + day, student_id: k.id, student_name: name(k),
       coach, base_day: '', base_time: '', week_start: weekStartStr(), original_date: dateFor(day), type: 'Add', new_day: day, new_time: time, new_coach: coach,
-      status: 'Active', notes: [longWk && dur, $('al_focus').value.trim()].filter(Boolean).join(' · ') || null, lesson_type: type, created_at: new Date().toISOString(), extra: custom !== null ? { Price: '$' + custom } : longWk ? { Price: priceFor(dur, type) } : {} })));
+      status: 'Active', notes: $('al_focus').value.trim() || null, lesson_type: type, created_at: new Date().toISOString(), extra: { ...(longWk ? { Duration: dur } : {}), ...(custom !== null ? { Price: '$' + custom } : {}) } })));
   } else {
     const start = mondayOf($('al_start').value || weekStartStr()), pairId = pt ? 'PAIR' + Date.now() : null;
     res = await sb.from('private_lessons').insert(kids.map(k => ({ gym_id: gymId, student_id: k.id, student_name: name(k), coach, day, time, duration: dur,
@@ -3691,7 +3721,7 @@ function renderDash() {
     .forEach(([o, n]) => alerts.push(['#378ADD', o.day + ' ' + o.time + ' slot open', n + ' waitlist match' + (n === 1 ? '' : 'es') + ' · tap for Openings', "go('openings')"]));
   if (recentClaims.length) alerts.push(['#1D9E75', recentClaims.length + ' spot' + (recentClaims.length === 1 ? '' : 's') + ' claimed from a text', recentClaims.slice(0, 4).map(c => (c.student_name || '').split(' ')[0] + ' ' + SHORT[c.day] + ' ' + c.time).join(' · '), "go('schedule')"]);
   // A spot is only "to fill" when nobody else is coming at that day/time with that coach (filled, or shared partner still coming)
-  const someoneThere = p => weekRows.some(q => q.status !== 'Cancelled' && q.day === p.day && q.time === p.time && (q.coach || '') === (p.coach || ''));
+  const someoneThere = p => weekRows.some(q => q.status !== 'Cancelled' && q.day === p.day && coversTime(q, p.time) && (q.coach || '') === (p.coach || ''));
   const out = weekRows.filter(p => p.status === 'Cancelled' && p.exType !== 'MoveOrigin' && !slotPast(p.day, p.time) && !someoneThere(p));
   if (out.length) alerts.push(['#B45309', out.length + ' out this week — spot' + (out.length === 1 ? '' : 's') + ' to fill', out.map(p => p.student_name.split(' ')[0] + ' ' + SHORT[p.day] + ' ' + p.time).join(' · '), "go('openings')"]);
   // Changes parents made in the parent portal this week
@@ -3960,7 +3990,7 @@ function computeOpenings() {
   const slots = slotsForWeek();
   // A slot is taken only by a lesson with the same coach (lessons with no coach / TBD still block it)
   const live = weekRows.filter(p => p.status !== 'Cancelled'), seen = new Set();
-  const taken = s => live.some(p => p.day === s.day && p.time === s.time && (!p.coach || p.coach === 'TBD' || !s.coach || p.coach === s.coach));
+  const taken = s => live.some(p => p.day === s.day && coversTime(p, s.time) && (!p.coach || p.coach === 'TBD' || !s.coach || p.coach === s.coach));
   return slots.filter(s => { const k = s.day + '|' + s.time; if (seen.has(k) || slotPast(s.day, s.time) || taken(s) || offOn(dateFor(s.day), s.coach)) return false; seen.add(k); return true; })
     .sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || timeVal(a.time) - timeVal(b.time));
 }

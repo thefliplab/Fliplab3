@@ -8,32 +8,43 @@ function timeVal(t) {
 }
 const PRICING = { Solo: { '30 min': '$40', '45 min': '$60', '60 min': '$80' }, Shared: { '30 min': '$30', '45 min': '$45', '60 min': '$60' } };
 const priceFor = (dur, type) => (PRICING[type] || PRICING.Solo)[dur] || (PRICING[type] || PRICING.Solo)['30 min'];
+const minsOf = d => parseInt(d) || 30;
+// Is this lesson going on at that time? (a 45/60 min lesson also holds the half hour it runs into)
+const coversTime = (p, time) => { if (p.time === time) return true; const a = timeVal(p.time), b = timeVal(time); return a < 9999 && b < 9999 && b > a && b < a + minsOf(p.duration); };
+// Do two lessons on the same day overlap?
+const lapsTime = (p, time, dur) => coversTime(p, time) || coversTime({ time, duration: dur }, p.time);
 const isSpecial = p => (p.extra || {}).SpecialPrice === 'Yes';
+// One-week length (exception extra.Duration): regular price for that length; a ★ special price is scaled (e.g. $25 for 30 min → $50 for 60)
+const weekLen = (p, d) => { const was = p.duration || '30 min'; if (!d) return p;
+  return { ...p, baseDur: was, duration: d, ...(d === was ? {} : { price: isSpecial(p) ? scalePrice(p.price, was, d) : priceFor(d, p.lesson_type === 'Shared' ? 'Shared' : 'Solo') }) }; };
+const scalePrice = (price, from, to) => '$' + Math.round((parseFloat(String(price || '').replace(/[^0-9.]/g, '')) || 0) * minsOf(to) / minsOf(from) * 100) / 100;
 function applyExceptions(lessons, exs) {
   const map = {}, addRows = [], attached = {}, out = [];
   exs.forEach(e => { if (e.lesson_id) map[e.lesson_id] = e; if (e.type === 'Add') addRows.push(e); });
   lessons.forEach(src => {
     const p = { ...src, exType: '', bday: src.day, btime: src.time }, ex = map[p.id];
     if (!ex) return out.push(p);
+    const dur = (ex.extra || {}).Duration, q = weekLen(p, dur);
     if (ex.type === 'Cancel') return out.push({ ...p, status: 'Cancelled', exType: 'Cancel' });
     if (ex.type === 'Move') {
       out.push({ ...p, status: 'Cancelled', exType: 'MoveOrigin' });
       attached[ex.id] = true;
       // A one-week move can also change the lesson type (e.g. Shared → Solo when filling an empty slot) — price follows unless ★ special
-      const t = ex.lesson_type, typ = t ? { lesson_type: t, typeSet: true, ...(isSpecial(p) ? {} : { price: priceFor(p.duration || '30 min', t) }) } : {};
-      return out.push({ ...p, day: ex.new_day || p.day, time: ex.new_time || p.time, coach: ex.new_coach || p.coach, ...typ, exType: 'Move' });
+      const t = ex.lesson_type, typ = t ? { lesson_type: t, typeSet: true, ...(isSpecial(p) ? {} : { price: priceFor(q.duration || '30 min', t) }) } : {};
+      return out.push({ ...q, day: ex.new_day || p.day, time: ex.new_time || p.time, coach: ex.new_coach || p.coach, ...typ, exType: 'Move' });
     }
-    if (ex.type === 'PriceOverride') return out.push({ ...p, lesson_type: ex.lesson_type || 'Solo', price: priceFor(p.duration || '30 min', ex.lesson_type || 'Solo'), exType: 'PriceOverride' });
+    if (ex.type === 'PriceOverride' && dur && !ex.lesson_type) return out.push({ ...q, exType: 'Length' });   // only the length changed this week
+    if (ex.type === 'PriceOverride') return out.push({ ...q, lesson_type: ex.lesson_type || 'Solo', price: dur && isSpecial(p) ? q.price : priceFor(q.duration || '30 min', ex.lesson_type || 'Solo'), exType: 'PriceOverride' });
     if (ex.type === 'Add') {
       out.push(p); attached[ex.id] = true;
-      return out.push({ ...p, id: p.id + '_EX_' + ex.id, day: ex.new_day || p.day, time: ex.new_time || p.time, coach: ex.new_coach || p.coach, exType: 'Add' });
+      return out.push({ ...q, id: p.id + '_EX_' + ex.id, day: ex.new_day || p.day, time: ex.new_time || p.time, coach: ex.new_coach || p.coach, exType: 'Add' });
     }
     out.push(p);
   });
   addRows.forEach(e => {
     if (attached[e.id]) return;
     out.push({ id: 'EX_ONLY_' + e.id, student_id: e.student_id, student_name: e.student_name, coach: e.new_coach || e.coach,
-      day: e.new_day || '', time: e.new_time || '', bday: e.new_day || '', btime: e.new_time || '', duration: '30 min', status: 'Confirmed', lesson_type: e.lesson_type || 'Solo',
+      day: e.new_day || '', time: e.new_time || '', bday: e.new_day || '', btime: e.new_time || '', duration: (e.extra || {}).Duration || '30 min', status: 'Confirmed', lesson_type: e.lesson_type || 'Solo',
       notes: e.notes, pair_id: '', exType: 'Add', ...((e.extra || {}).Price ? { price: e.extra.Price, extra: { SpecialPrice: 'Yes' } } : {}) });
   });
   // Auto "Shared" when 2+ active lessons share a day+time with the same coach (unless a PriceOverride kept it Solo)
