@@ -667,10 +667,21 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
   <div class="mdl">
     <div class="mh"><b id="aw_title"></b><button class="x" onclick="$('awayModal').classList.add('hidden')">✕</button></div>
     <div id="aw_sub" style="font-size:13px;color:#B45309;margin:-4px 0 12px"></div>
-    <label>Fill this week — waitlist / drop-in matches</label>
+    <div id="aw_fillWrap"><label>Fill this week — waitlist / drop-in matches</label>
     <div id="aw_matches" style="margin-bottom:10px"></div>
-    <button class="btn" id="aw_fill">+ Fill with someone else</button>
+    <button class="btn" id="aw_fill" style="margin-bottom:8px">+ Fill with someone else</button></div>
+    <button class="btn" id="aw_move" style="background:#185FA5"></button>
     <button class="btn" id="aw_back" style="background:#fff;color:#92400E;border:1px solid #F59E0B;margin-top:8px"></button>
+  </div>
+</div>
+<!-- Move an Away kid to another day/time this week -->
+<div class="ovl hidden" id="mvwModal" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="mdl">
+    <div class="mh"><b id="mv_title"></b><button class="x" onclick="$('mvwModal').classList.add('hidden')">✕</button></div>
+    <div class="row2"><div><label>Day</label><select id="mv_day" onchange="mvBtn()"></select></div><div><label>Time</label><select id="mv_time" onchange="mvBtn()"></select></div></div>
+    <div class="chk hidden" id="mv_pWrap"><input type="checkbox" id="mv_partner" checked><label for="mv_partner" id="mv_pLabel" style="color:#185FA5"></label></div>
+    <button class="btn" id="mv_save" onclick="mvSave()"></button>
+    <div id="mv_msg" class="msg"></div>
   </div>
 </div>
 <!-- Days off: cancel every lesson (and class) between two dates; those times never show as openings -->
@@ -2782,7 +2793,7 @@ function renderWeek() {
   const wlAdd = p => weekEx.some(e => e.type === 'Add' && 'EX_ONLY_' + e.id === p.id && (e.extra || {}).waitlist);   // booked from the waitlist portal
   const pills = p => (p.lesson_type === 'Shared' && !p.pair_id ? '<span class="tag t-shared">Shared</span>' : '')
     + (photo[p.student_id] === 'No' ? '<span class="tag t-nophoto">No Photo</span>' : photo[p.student_id] === 'Yes' ? '<span class="tag t-photo">Photo OK</span>' : '')
-    + (p.exType === 'Move' ? '<span class="tag t-ex">Moved</span>' : p.exType === 'Add' ? '<span class="tag t-ex">This week</span>' + (portalAdd(p) ? '<span class="tag t-ex">Portal</span>' : '') + (wlAdd(p) ? '<span class="tag t-ex">Waitlist</span>' : '') : '');
+    + (p.exType === 'Move' ? '<span class="tag t-ex">Moved from ' + SHORT[p.bday] + ' ' + esc(p.btime) + '</span>' : p.exType === 'Add' ? '<span class="tag t-ex">This week</span>' + (portalAdd(p) ? '<span class="tag t-ex">Portal</span>' : '') + (wlAdd(p) ? '<span class="tag t-ex">Waitlist</span>' : '') : '');
   // Fill counts (main coach's slots only) + waitlist matches on open rows
   const wlOn = waitlist.filter(w => (w.extra || {}).Unsubscribed !== 'Yes'), fill = {};
   const mine = slot => slot.coach && (!mc || slot.coach === mc);
@@ -2792,7 +2803,7 @@ function renderWeek() {
   const oc = p => p.coach && mc && p.coach !== mc ? ' oc' : '';  // another coach's lesson → pink row
   const row = (p, showTime) => `<div class="srow tap${oc(p)}" onclick="openLesson('${esc(p.id)}')"><div class="tm">${showTime ? esc(p.time) : ''}</div><div class="nm"><b>${esc(p.student_name)}</b>${pills(p)}${covering(p)}</div>${p.student_id ? `<span class="skq" onclick="event.stopPropagation();skFromRow('${esc(p.id)}')">Skills</span>` : ''}<div class="co">${esc(p.coach || 'TBD')}</div></div>`;
   // One-week fill sitting in a slot whose regular is Away → "covering for <name>"
-  const covering = coverNote;
+  const covering = p => coverNote(p, true);
 
   let html = '';
   wd.forEach(d => {
@@ -2826,7 +2837,7 @@ function renderWeek() {
         const sOff = offOn(ymd(d.date), slot.coach);
         if (sOff) { if (mine(slot)) fill[d.name].total--; html += `<div class="srow" style="background:#FAFAF7"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">Day off</span>${away ? `<b style="color:#999;text-decoration:line-through">${esc(away.student_name)}</b>` : ''}</div><div class="co">${esc((away && away.coach) || slot.coach)}</div></div>`; return; }
         if (away && mine(slot)) fill[d.name].away++;
-        if (away) html += `<div class="srow away tap" onclick="openAway('${esc(away.id)}')"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">🏖 Away</span><b style="color:#92400E">${esc(away.student_name)}</b><i style="font-size:11px;color:#B45309">out this week</i>${mTag(wlOn.filter(w => matchesSlot(w, d.name, slot.time)).length)}${fitLine(wlOn, d.name, slot.time, 'Fits')}</div><div class="co">${esc(away.coach || slot.coach)}</div></div>`;
+        if (away) html += `<div class="srow away tap" onclick="openAway('${esc(away.id)}')"><div class="tm">${esc(slot.time)}</div><div class="nm"><span class="tag t-away">🏖 Away</span><b style="color:#92400E">${esc(away.student_name)}</b><i style="font-size:11px;color:#B45309">${away.exType === 'MoveOrigin' ? 'moved this week' : 'out this week'}</i>${mTag(wlOn.filter(w => matchesSlot(w, d.name, slot.time)).length)}${fitLine(wlOn, d.name, slot.time, 'Fits')}</div><div class="co">${esc(away.coach || slot.coach)}</div></div>`;
         else html += openRow(d, slot);
       }
     });
@@ -4335,8 +4346,16 @@ function prShow() {
 function prAuto(remember) { prFont = 20; prShow(); while (!prFits() && prFont > 5) { prFont -= 0.25; prShow(); } if (remember) try { localStorage.setItem('fl3_printSize', 'auto'); } catch (e) {} }
 function prSize(d) { prFont = Math.max(5, Math.min(24, prFont + d)); prShow(); try { localStorage.setItem('fl3_printSize', String(prFont)); } catch (e) {} }
 
-function coverNote(p) { if (!addExId(p.id)) return ''; const a = weekRows.find(r => r.status === 'Cancelled' && r.day === p.day && r.time === p.time); return a ? `<i style="font-size:11px;color:#999">covering for ${esc(a.student_name)}</i>` : ''; }
-// Tap an "Away" row → fill the slot for this week, or put the regular student back
+// The regular kid who is away from the slot this kid is filling (one-week lesson or a kid moved in)
+const coverFor = p => addExId(p.id) || p.exType === 'Move' ? weekRows.find(r => r.status === 'Cancelled' && r.day === p.day && r.time === p.time && r.student_id !== p.student_id) : null;
+// tap = Schedule: the note opens the away kid's pop-up (their Away row is gone once the spot is filled)
+function coverNote(p, tap) {
+  const a = coverFor(p); if (!a) return '';
+  return tap ? `<span onclick="event.stopPropagation();openAway('${esc(a.id)}')" style="display:inline-block;font-size:12px;font-weight:600;color:#92400E;background:#FEF3C7;border-radius:10px;padding:4px 10px;cursor:pointer">covering for ${esc(a.student_name.split(' ')[0])} ›</span>`
+    : `<i style="font-size:11px;color:#999">covering for ${esc(a.student_name)}</i>`;
+}
+const inSlot = (day, time, coach, notIds) => weekRows.filter(r => r.status !== 'Cancelled' && r.day === day && r.time === time && (r.coach || '') === (coach || '') && !notIds.includes(r.id));
+// Tap an "Away" row (or "covering for …") → fill the slot, move the away kid to another time this week, or put them back
 function openAway(id) {
   const p = weekRows.find(r => r.id === id); if (!p) return;
   const day = p.day, time = p.time, coach = p.coach || '', first = p.student_name.split(' ')[0];
@@ -4345,7 +4364,12 @@ function openAway(id) {
   const m = waitlist.filter(w => w.student_id && !booked.has(w.student_id) && matchesSlot(w, day, time)).sort((a, b) => !!b.match_on - !!a.match_on);
   const go = (o) => { $('awayModal').classList.add('hidden'); openAdd(day, time, coach, Object.assign({ scope: 'week' }, o)); };
   $('aw_title').textContent = day + ' ' + (d ? d.label + ' ' : '') + '· ' + time;
-  $('aw_sub').textContent = '🏖 ' + p.student_name + ' is out this week';
+  const now = p.exType === 'MoveOrigin' && weekRows.find(r => r.id === id && r.exType === 'Move'), here = inSlot(day, time, coach, [id]);
+  $('aw_sub').innerHTML = (now ? esc(p.student_name) + ' moved to ' + SHORT[now.day] + ' ' + esc(now.time) + ' this week' : '🏖 ' + esc(p.student_name) + ' is out this week')
+    + (here.length ? '<br><span style="color:#555">' + esc(here.map(r => r.student_name).join(' and ')) + (here.length > 1 ? ' have' : ' has') + ' this spot. That won\'t change.</span>' : '');
+  $('aw_fillWrap').classList.toggle('hidden', !!here.length);
+  $('aw_move').textContent = 'Move ' + first + ' to another time this week';
+  $('aw_move').onclick = () => { $('awayModal').classList.add('hidden'); mvOpen(id); };
   $('aw_matches').innerHTML = m.length ? m.map((w, i) => `<button class="paybtn" style="background:var(--mint-soft);color:#1c7a5a;margin:0 6px 6px 0" data-i="${i}">${w.match_on ? '🎯 ' : ''}${esc(w.student_name)} <small style="color:#888">${esc(w.status)}</small></button>`).join('') : '<span style="color:#aaa;font-size:13px">No matches — use Fill with someone else.</span>';
   $('aw_matches').querySelectorAll('button').forEach(b => b.onclick = () => { const w = m[+b.dataset.i]; go({ studentId: w.student_id, wl: w }); });
   $('aw_fill').onclick = () => go({});
@@ -4353,11 +4377,50 @@ function openAway(id) {
   $('aw_back').onclick = () => { $('awayModal').classList.add('hidden'); restoreLesson(id); };
   $('awayModal').classList.remove('hidden');
 }
+// ---- Move an Away kid to another day/time, this week only ----
+let mvId = null;
+const mvRow = () => weekRows.find(r => r.id === mvId);
+// Partner of a shared lesson who is away from the same spot too
+const mvPartners = p => p.pair_id ? weekRows.filter(r => r.pair_id === p.pair_id && r.id !== p.id && r.status === 'Cancelled' && r.exType === p.exType && r.day === p.day && r.time === p.time) : [];
+function mvOpen(id) {
+  mvId = id; const p = mvRow(); if (!p) return;
+  const pr = mvPartners(p);
+  $('mv_title').textContent = 'Move ' + p.student_name.split(' ')[0] + ' this week';
+  $('mv_day').innerHTML = opts(DAYS, p.bday);
+  $('mv_time').innerHTML = '<option value="">Pick a time…</option>' + TIMES.map(t => `<option>${t}</option>`).join('');
+  $('mv_pWrap').classList.toggle('hidden', !pr.length); $('mv_partner').checked = true;
+  $('mv_pLabel').textContent = 'Also move ' + pr.map(r => r.student_name).join(' and ');
+  mvBtn(); $('mvwModal').classList.remove('hidden');
+}
+function mvMsg(t, err) { $('mv_msg').className = 'msg' + (err ? ' err' : ''); $('mv_msg').textContent = t; }
+function mvBtn() { mvMsg(''); $('mv_save').disabled = !$('mv_time').value; $('mv_save').textContent = 'Move to ' + niceD(dateFor($('mv_day').value)) + ' only'; }
+async function mvSave() {
+  const p = mvRow(), day = $('mv_day').value, time = $('mv_time').value; if (!p || !time) return;
+  const first = p.student_name.split(' ')[0];
+  if (day === p.bday && time === p.btime) return mvMsg('That\'s the regular time. Close this and tap "Put ' + first + ' back this week".', true);
+  const kids = [p, ...($('mv_partner').checked ? mvPartners(p) : [])], there = inSlot(day, time, p.coach, kids.map(k => k.id));
+  if (there.length && !confirm(day + ' ' + time + ' already has ' + there.map(r => r.student_name).join(' and ') + '.\n\nMove ' + kids.map(k => k.student_name).join(' and ') + ' to the same time anyway?')) return;
+  $('mv_save').disabled = true; mvMsg('Saving…');
+  for (const k of kids) {
+    // New Move row, then the old Cancel/Move is set Deleted — so removing a day off (or Cancel dates) later can't undo this move
+    const old = weekEx.filter(e => e.lesson_id === k.id && e.type !== 'Add').map(e => e.id);
+    const ins = await sb.from('schedule_exceptions').insert({ gym_id: gymId, lesson_id: k.id, student_id: k.student_id, student_name: k.student_name, coach: k.coach, base_day: k.bday, base_time: k.btime,
+      week_start: weekStartStr(), original_date: dateFor(k.bday), type: 'Move', new_day: day, new_time: time, new_coach: k.coach, status: 'Active', created_at: new Date().toISOString() }).select().single();
+    let err = ins.error;
+    if (!err && old.length) {
+      err = (await sb.from('schedule_exceptions').update({ status: 'Deleted' }).in('id', old)).error;
+      if (err) await sb.from('schedule_exceptions').update({ status: 'Deleted' }).eq('id', ins.data.id);
+    }
+    if (err) { $('mv_save').disabled = false; loadWeek(true); return mvMsg('Couldn\'t move ' + k.student_name + ': ' + err.message, true); }
+  }
+  $('mvwModal').classList.add('hidden'); loadWeek();
+}
 // Undo this week's cancel/move
 async function restoreLesson(id) {
   const p = weekRows.find(r => r.id === id), ex = weekEx.find(e => e.lesson_id === id && e.type !== 'Add');
   if (!p || !ex) return;
-  if (!confirm('Put ' + p.student_name + ' back on ' + p.bday + ' ' + p.btime + ' this week?')) return;
+  const here = inSlot(p.bday, p.btime, p.coach, [id]).map(r => r.student_name).join(' and ');
+  if (!confirm('Put ' + p.student_name + ' back on ' + p.bday + ' ' + p.btime + ' this week?' + (here ? '\n\n' + here + ' already has that time. They would share it at the shared price.' : ''))) return;
   const res = await sb.from('schedule_exceptions').update({ status: 'Deleted' }).eq('id', ex.id);
   if (res.error) return alert(res.error.message);
   loadWeek();
