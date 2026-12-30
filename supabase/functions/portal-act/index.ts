@@ -261,8 +261,11 @@ Deno.serve(async (req) => {
       return open;
     };
 
+    // Shared lesson: what a kid pays alone that week (week.ts bills a lone lesson as Solo). Skipped for special prices.
+    const mates = rows.filter(r => r.id !== p.id && r.status !== "Cancelled" && r.day === p.day && r.time === p.time && r.coach === p.coach);
+    const solo = b.pair && p.lesson_type === "Shared" && mates.length && ![p, ...sibs].some(r => r.extra?.SpecialPrice === "Yes") ? pf(p.duration || "30 min", "Solo") : null;
     if (b.action === "options") return J({ slots: await moveSlots(), late, cancel_hrs: cancelHrs,
-      ...(b.pair ? { partners: sibs.map(r => ({ lesson_id: r.id, student_id: r.student_id, first_name: kids.find(k => k.id === r.student_id)?.first_name || "" })) } : {}) });
+      ...(b.pair ? { solo, mates: mates.length, partners: sibs.map(r => ({ lesson_id: r.id, student_id: r.student_id, first_name: kids.find(k => k.id === r.student_id)?.first_name || "" })) } : {}) });
     if (b.both && !sibs.length) return J({ error: "Those lessons changed. Close this and try again." });
 
     const base = { gym_id: gym, lesson_id: L.id, student_id: L.student_id, student_name: L.student_name, coach: p.coach, base_day: p.day, base_time: p.time,

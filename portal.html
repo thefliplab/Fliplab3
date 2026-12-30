@@ -588,16 +588,28 @@ function whoPick(it, r, onChange) {
   set(''); return who;
 }
 
+// Going down to one kid = private lesson price that week
+function soloNote(it, r, who, move, pick) {
+  const el = $('sSolo'); if (!el) return;
+  const ps = r.partners || [], sibLeft = ps.length === 1 && r.mates === 1;   // the brother/sister would be alone too
+  let t = '';
+  if (r.solo && !who.all && !(pick && pick.join)) {
+    if (move) t = sibLeft ? `If only one kid moves, they are no longer sharing. Each one is a private lesson at ${r.solo} that week.` : `Moving by yourself makes this a private lesson at ${r.solo} that week.`;
+    else if (sibLeft) t = `With only one kid coming, ${kidFirst((who.id === it.id ? ps[0] : it).student_id)}'s lesson becomes a private lesson at ${r.solo} that week.`;
+  }
+  el.innerHTML = t ? `<div class="warnbox">${esc(t)}</div>` : '';
+}
+
 async function openCancel(id, ws) {
   const it = findIt(id, ws); if (!it) return;
   sheet(head("Can't make it?", it) + '<div class="msg" id="sMsg"></div><p class="tip">Checking…</p>');
   const r = await act({ action: 'options', lesson_id: id, ws });   // tells us if it's late
   if (r.error) return sheet(head("Can't make it?", it) + `<div class="msg err">${esc(r.error)}</div><button class="btn btn-ghost" onclick="closeSheet()">Close</button>`);
-  sheet(head("Can't make it?", it) + whoBox(it, r, "Who can't make it?")
+  sheet(head("Can't make it?", it) + whoBox(it, r, "Who can't make it?") + '<div id="sSolo" aria-live="polite"></div>'
     + (r.late ? `<div class="warnbox"><b>Late cancel.</b> This is less than ${r.cancel_hrs} hours before the lesson, so a late-cancel fee will be charged.</div>` : `<p class="tip" style="margin-top:12px">Coach Steve will get a text. You can undo this until the lesson starts.</p>`)
     + (r.slots && r.slots.length ? `<button class="btn btn-ghost" id="sMoveInstead">Move it instead</button>` : '')
     + `<button class="btn btn-primary" id="sCancel">${r.late ? 'Cancel anyway' : 'Cancel this lesson'}</button><button class="link" onclick="closeSheet()">Keep the lesson</button><div class="msg" id="sMsg"></div>`);
-  const who = whoPick(it, r, w => { $('sCancel').textContent = w.txt ? 'Cancel ' + w.txt : r.late ? 'Cancel anyway' : 'Cancel this lesson'; });
+  const who = whoPick(it, r, w => { $('sCancel').textContent = w.txt ? 'Cancel ' + w.txt : r.late ? 'Cancel anyway' : 'Cancel this lesson'; soloNote(it, r, w, false); });
   if ($('sMoveInstead')) $('sMoveInstead').onclick = () => openMove(id, ws, r);
   $('sCancel').onclick = async () => {
     busy($('sCancel'), true);
@@ -618,9 +630,10 @@ async function openMove(id, ws, pre) {
   sheet(head('Move this lesson', it) + whoBox(it, r, 'Who is moving?') + `<p class="tip" style="margin-top:10px">Open times that week with ${esc(it.coach || 'Coach Steve')}. Just this week; your regular time stays the same.</p>
     <div class="slots" id="mvSlots">${r.slots.map((s, i) => `<button data-i="${i}">${SH[s.day]} ${esc(s.time)}${s.join ? '<br>with ' + esc(s.join) : ''}</button>`).join('')}</div>
     ${r.late ? `<div class="warnbox">This is less than ${r.cancel_hrs} hours before the lesson. Moving is fine, but Coach Steve will see it was late notice.</div>` : ''}
+    <div id="sSolo" aria-live="polite"></div>
     <button class="btn btn-primary" id="sMove">Move it</button><button class="link" onclick="closeSheet()">Never mind</button><div class="msg" id="sMsg"></div>`);
-  $('sheetBox').querySelectorAll('#mvSlots button').forEach(b => b.onclick = () => { pick = r.slots[+b.dataset.i]; $('sheetBox').querySelectorAll('#mvSlots button').forEach(x => x.classList.toggle('sel', x === b)); });
-  const who = whoPick(it, r, w => { $('sMove').textContent = w.txt ? 'Move ' + w.txt : 'Move it'; });
+  $('sheetBox').querySelectorAll('#mvSlots button').forEach(b => b.onclick = () => { pick = r.slots[+b.dataset.i]; $('sheetBox').querySelectorAll('#mvSlots button').forEach(x => x.classList.toggle('sel', x === b)); soloNote(it, r, who, true, pick); });
+  const who = whoPick(it, r, w => { $('sMove').textContent = w.txt ? 'Move ' + w.txt : 'Move it'; soloNote(it, r, w, true, pick); });
   $('sMove').onclick = async () => {
     if (!pick) return say('sMsg', 'Pick a time first.');
     busy($('sMove'), true);
