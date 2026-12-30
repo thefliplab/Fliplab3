@@ -45,6 +45,7 @@ body.adminview :is(#xBook,#sCancel,#sMove,#bMsgSend,#bMsgClear,#bXs,#bFamEdit,#b
 .kids{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
 .chip{padding:7px 14px;border-radius:20px;border:1px solid var(--line);font-size:14px;background:var(--card)}
 .chip.on{background:var(--blue);color:#03101f;border-color:var(--blue);font-weight:700}
+.who button.sel{background:rgba(30,140,255,.22);border-color:var(--blue)}
 .tip{font-size:13px;color:var(--muted);line-height:1.5}
 .tip b{color:var(--white);font-weight:500}
 .view{display:none}.view.on{display:block}
@@ -443,7 +444,7 @@ function drawKids() {
   $('kids').querySelectorAll('[data-k]').forEach(c => c.onclick = () => { KID = c.dataset.k; PAY_ALL = WAV_SHOW = false; drawKids(); if (WL) { WPICK = null; drawWl(); drawSpot(); } else draw(); drawClasses(); drawAcct(); });
 }
 async function act(body) {
-  try { body = { ...body, wl: 1 }; if (VIEW) body = { ...body, view_phone: VIEW }; const r = await sb.functions.invoke('portal-act', { body }); return r.data || { error: (r.error && r.error.message) || 'Something went wrong.' }; }
+  try { body = { ...body, wl: 1, pair: 1 }; if (VIEW) body = { ...body, view_phone: VIEW }; const r = await sb.functions.invoke('portal-act', { body }); return r.data || { error: (r.error && r.error.message) || 'Something went wrong.' }; }
   catch (e) { return { error: 'No connection. Try again.' }; }
 }
 async function refresh() {
@@ -473,7 +474,7 @@ function lessonCard(it, big) {
   const moved = it.from ? `<div class="lsub">Moved from ${SH[it.from.day]} ${esc(it.from.time)}</div>` : '';
   const lateFee = it.status === 'Cancelled' && it.late ? `<div class="lsub" style="color:var(--bad);font-weight:600">Late cancel · a late-cancel fee applies</div>` : '';
   const isX = it.kind === 'Add';
-  const undo = it.undo_id ? `<div class="lsub">${it.status === 'Cancelled' ? 'You cancelled' : isX ? 'You booked this one-time extra lesson' : 'You moved it'}${it.late && it.status !== 'Cancelled' ? ' (late)' : ''} · <button class="link" style="padding:0" data-undo="${esc(it.undo_id)}"${isX ? ' data-x="1"' : ''}>${isX ? 'Cancel booking' : 'Undo'}</button></div>` : '';
+  const undo = it.undo_id ? `<div class="lsub">${it.status === 'Cancelled' ? 'You cancelled' : isX ? 'You booked this one-time extra lesson' : 'You moved it'}${it.late && it.status !== 'Cancelled' ? ' (late)' : ''} · <button class="link" style="padding:0" data-undo="${esc(it.undo_id)}"${isX ? ' data-x="1"' : ''}${it.undo_both ? ' data-both="1"' : ''}>${isX ? 'Cancel booking' : 'Undo'}</button></div>` : '';
   const btns = it.can_change ? `<div class="btns"><button class="btn btn-ghost" data-cancel="${esc(it.id)}" data-ws="${it.ws}">Can't make it</button><button class="btn btn-primary" data-move="${esc(it.id)}" data-ws="${it.ws}">Move it</button></div>`
     : (!it.past && it.status !== 'Cancelled' && !it.undo_id ? '<div class="lsub" style="margin-top:8px">To change this one, text Coach Steve.</div>' : '');
   return `<div class="card">${big ? '<label>Next lesson' + ((ME.kids || []).length > 1 ? ' · ' + esc(kidFirst(it.student_id)) : '') + '</label>' : ''}
@@ -495,7 +496,7 @@ function draw() {
   $('policyLine').textContent = `Cancelling with less than ${DATA.cancel_hrs} hours' notice has a late-cancel fee.`;
   document.querySelectorAll('[data-cancel]').forEach(b => b.onclick = () => openCancel(b.dataset.cancel, b.dataset.ws));
   document.querySelectorAll('[data-move]').forEach(b => b.onclick = () => openMove(b.dataset.move, b.dataset.ws));
-  document.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => doUndo(b.dataset.undo, !!b.dataset.x));
+  document.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => doUndo(b.dataset.undo, !!b.dataset.x, !!b.dataset.both));
 }
 // ================= Classes =================
 let CL = null;
@@ -573,19 +574,43 @@ function closeSheet() { $('sheet').classList.remove('on'); }
 $('sheet').onclick = e => { if (e.target.id === 'sheet') closeSheet(); };
 const head = (t, it) => `<p class="eyebrow">${esc(kidFirst(it.student_id))}</p><div class="ltitle" style="font-size:30px;margin:4px 0 2px">${t}</div><div class="lsub">${dlabel(it.date, it.day)} · ${esc(it.time)}</div>`;
 
+// Siblings in the same lesson: "Both kids" (picked first) or just one. who = { all, id }
+function whoBox(it, r, label) {
+  const ps = r.partners || []; if (!ps.length) return '';
+  const one = [{ lesson_id: it.id, first_name: kidFirst(it.student_id) }, ...ps];
+  return `<label style="margin-top:14px">${label}</label><div class="slots who"><button data-w="" class="sel" style="grid-column:1/-1">${ps.length === 1 ? 'Both kids' : 'All ' + one.length + ' kids'}</button>${one.map(k => `<button data-w="${esc(k.lesson_id)}">Only ${esc(k.first_name)}</button>`).join('')}</div>`;
+}
+function whoPick(it, r, onChange) {
+  const ps = r.partners || [], who = { all: ps.length > 0, id: it.id, txt: '' };
+  const set = w => { who.all = ps.length > 0 && !w; who.id = w || it.id;
+    who.txt = who.all ? (ps.length === 1 ? 'both kids' : 'all ' + (ps.length + 1) + ' kids') : ps.length ? 'only ' + (w === it.id ? kidFirst(it.student_id) : (ps.find(k => k.lesson_id === w) || {}).first_name || '') : ''; onChange(who); };
+  $('sheetBox').querySelectorAll('.who button').forEach(b => b.onclick = () => { $('sheetBox').querySelectorAll('.who button').forEach(x => x.classList.toggle('sel', x === b)); set(b.dataset.w); });
+  set(''); return who;
+}
+
+// Going down to one kid = private lesson price that week
+function soloNote(it, r, who, move, pick) {
+  const el = $('sSolo'); if (!el) return;
+  const ps = r.partners || [], sibLeft = ps.length === 1 && r.mates === 1;   // the brother/sister would be alone too
+  const show = r.solo && !who.all && !(pick && pick.join) && (move || sibLeft);
+  const t = show ? `Changing to a single lesson will result in the single lesson price of ${r.solo}.` : '';
+  el.innerHTML = t ? `<div class="warnbox">${esc(t)}</div>` : '';
+}
+
 async function openCancel(id, ws) {
   const it = findIt(id, ws); if (!it) return;
   sheet(head("Can't make it?", it) + '<div class="msg" id="sMsg"></div><p class="tip">Checking…</p>');
   const r = await act({ action: 'options', lesson_id: id, ws });   // tells us if it's late
   if (r.error) return sheet(head("Can't make it?", it) + `<div class="msg err">${esc(r.error)}</div><button class="btn btn-ghost" onclick="closeSheet()">Close</button>`);
-  sheet(head("Can't make it?", it)
+  sheet(head("Can't make it?", it) + whoBox(it, r, "Who can't make it?") + '<div id="sSolo" aria-live="polite"></div>'
     + (r.late ? `<div class="warnbox"><b>Late cancel.</b> This is less than ${r.cancel_hrs} hours before the lesson, so a late-cancel fee will be charged.</div>` : `<p class="tip" style="margin-top:12px">Coach Steve will get a text. You can undo this until the lesson starts.</p>`)
     + (r.slots && r.slots.length ? `<button class="btn btn-ghost" id="sMoveInstead">Move it instead</button>` : '')
     + `<button class="btn btn-primary" id="sCancel">${r.late ? 'Cancel anyway' : 'Cancel this lesson'}</button><button class="link" onclick="closeSheet()">Keep the lesson</button><div class="msg" id="sMsg"></div>`);
+  const who = whoPick(it, r, w => { $('sCancel').textContent = w.txt ? 'Cancel ' + w.txt : r.late ? 'Cancel anyway' : 'Cancel this lesson'; soloNote(it, r, w, false); });
   if ($('sMoveInstead')) $('sMoveInstead').onclick = () => openMove(id, ws, r);
   $('sCancel').onclick = async () => {
     busy($('sCancel'), true);
-    const x = await act({ action: 'cancel', lesson_id: id, ws, ok_late: !!r.late });
+    const x = await act({ action: 'cancel', lesson_id: who.id, ws, ok_late: !!r.late, ...(who.all ? { both: 1 } : {}) });
     busy($('sCancel'), false);
     if (x.error) return say('sMsg', x.error);
     closeSheet(); await refresh();
@@ -599,15 +624,17 @@ async function openMove(id, ws, pre) {
   if (r.error) return sheet(head('Move this lesson', it) + `<div class="msg err">${esc(r.error)}</div><button class="btn btn-ghost" onclick="closeSheet()">Close</button>`);
   if (!r.slots.length) return sheet(head('Move this lesson', it) + `<p class="tip" style="margin-top:12px">No open times with ${esc(it.coach || 'Coach Steve')} that week. You can cancel instead, or text Coach Steve.</p><button class="btn btn-ghost" onclick="closeSheet()">Close</button>`);
   let pick = null;
-  sheet(head('Move this lesson', it) + `<p class="tip" style="margin-top:10px">Open times that week with ${esc(it.coach || 'Coach Steve')}. Just this week; your regular time stays the same.</p>
-    <div class="slots">${r.slots.map((s, i) => `<button data-i="${i}">${SH[s.day]} ${esc(s.time)}</button>`).join('')}</div>
+  sheet(head('Move this lesson', it) + whoBox(it, r, 'Who is moving?') + `<p class="tip" style="margin-top:10px">Open times that week with ${esc(it.coach || 'Coach Steve')}. Just this week; your regular time stays the same.</p>
+    <div class="slots" id="mvSlots">${r.slots.map((s, i) => `<button data-i="${i}">${SH[s.day]} ${esc(s.time)}${s.join ? '<br>with ' + esc(s.join) : ''}</button>`).join('')}</div>
     ${r.late ? `<div class="warnbox">This is less than ${r.cancel_hrs} hours before the lesson. Moving is fine, but Coach Steve will see it was late notice.</div>` : ''}
+    <div id="sSolo" aria-live="polite"></div>
     <button class="btn btn-primary" id="sMove">Move it</button><button class="link" onclick="closeSheet()">Never mind</button><div class="msg" id="sMsg"></div>`);
-  $('sheetBox').querySelectorAll('.slots button').forEach(b => b.onclick = () => { pick = r.slots[+b.dataset.i]; $('sheetBox').querySelectorAll('.slots button').forEach(x => x.classList.toggle('sel', x === b)); });
+  $('sheetBox').querySelectorAll('#mvSlots button').forEach(b => b.onclick = () => { pick = r.slots[+b.dataset.i]; $('sheetBox').querySelectorAll('#mvSlots button').forEach(x => x.classList.toggle('sel', x === b)); soloNote(it, r, who, true, pick); });
+  const who = whoPick(it, r, w => { $('sMove').textContent = w.txt ? 'Move ' + w.txt : 'Move it'; soloNote(it, r, w, true, pick); });
   $('sMove').onclick = async () => {
     if (!pick) return say('sMsg', 'Pick a time first.');
     busy($('sMove'), true);
-    const x = await act({ action: 'move', lesson_id: id, ws, day: pick.day, time: pick.time });
+    const x = await act({ action: 'move', lesson_id: who.id, ws, day: pick.day, time: pick.time, ...(who.all ? { both: 1 } : {}) });
     busy($('sMove'), false);
     if (x.error) return say('sMsg', x.error);
     closeSheet(); await refresh();
@@ -733,8 +760,8 @@ function drawSpot() {
   };
 }
 
-async function doUndo(exId, extra) {
-  if (!confirm(extra ? (WL ? 'Cancel this one-time lesson?' : 'Cancel this one-time extra lesson?') : 'Undo this change and go back to the regular time?')) return;
+async function doUndo(exId, extra, both) {
+  if (!confirm(extra ? (WL ? 'Cancel this one-time lesson?' : 'Cancel this one-time extra lesson?') : both ? 'You changed these lessons together. Undo it for all of them and go back to the regular time?' : 'Undo this change and go back to the regular time?')) return;
   const x = await act({ action: 'undo', ex_id: exId });
   if (x.error) return alert(x.error);
   await refresh();
