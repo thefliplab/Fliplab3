@@ -652,12 +652,12 @@ button.fl-tap,a.btn.fl-tap{outline:2px solid #1D9E75;outline-offset:2px}
     </div>
     <label>Duration</label><select id="al_duration" onchange="alPrice()"><option>30 min</option><option>45 min</option><option>60 min</option></select>
     <div class="row2">
-      <div><label>Day</label><select id="al_day"></select></div>
+      <div><label>Day</label><select id="al_day" onchange="alBtn()"></select></div>
       <div><label>Time</label><select id="al_time"></select></div>
     </div>
     <label>Scope</label>
-    <select id="al_scope" onchange="$('al_startWrap').classList.toggle('hidden', this.value !== 'permanent'); alPriceNote()"><option value="permanent">Permanent (every week)</option><option value="week">This week only</option></select>
-    <div id="al_startWrap"><label>Start date (week the lesson begins)</label><input type="date" id="al_start"></div>
+    <select id="al_scope" onchange="$('al_startWrap').classList.toggle('hidden', this.value !== 'permanent'); alPriceNote()"><option value="week">This week only</option><option value="permanent">Permanent (every week)</option></select>
+    <div id="al_startWrap" class="hidden"><label>Start date (week the lesson begins)</label><input type="date" id="al_start" onchange="alBtn()"></div>
     <button class="btn" id="al_save" onclick="saveAdd()">Add lesson</button>
     <div id="al_msg" class="msg"></div>
   </div>
@@ -3206,7 +3206,7 @@ function openAdd(day, time, coach, o = {}) {
   $('al_day').innerHTML = opts(DAYS, day || 'Monday');
   $('al_time').innerHTML = opts(TIMES, time || '4:00 PM');
   $('al_duration').value = SET.lengths.includes('30 min') ? '30 min' : SET.lengths[0];
-  $('al_scope').value = o.scope || 'permanent'; $('al_startWrap').classList.toggle('hidden', $('al_scope').value !== 'permanent'); $('al_start').value = weekStartStr();
+  $('al_scope').value = o.scope || 'week'; $('al_startWrap').classList.toggle('hidden', $('al_scope').value !== 'permanent'); $('al_start').value = weekStartStr();
   alWl = o.wl || null; alPriceTouched = false;
   alPrice(); alMsg('');
   if (o.studentId && students.find(x => x.id === o.studentId)) alSet('student', o.studentId);
@@ -3229,7 +3229,20 @@ function alSet(which, id) {
 let alPriceTouched = false;
 const alRegular = () => +priceFor($('al_duration').value, alPick.partner ? 'Shared' : 'Solo').slice(1);
 const alCustom = () => { const v = parseFloat($('al_priceIn').value.replace(/[^0-9.]/g, '')); return isNaN(v) || v === alRegular() ? null : v; };
-function alPriceNote() { const c = alCustom(); $('al_priceNote').textContent = c === null ? '' : '★ Special price $' + c + ($('al_scope').value === 'week' ? ' for this week only' : ' every week'); }
+function alPriceNote() { const c = alCustom(); $('al_priceNote').textContent = c === null ? '' : '★ Special price $' + c + ($('al_scope').value === 'week' ? ' for this week only' : ' every week'); alBtn(); }
+// The button says exactly what will be saved: "Add for Fri, Jan 1 only" / "Add every Friday from Jan 8"
+function alBtn() {
+  const day = $('al_day').value; if (!day) return;
+  $('al_save').textContent = $('al_scope').value === 'week' ? 'Add for ' + niceD(dateFor(day)) + ' only'
+    : 'Add every ' + day + ' from ' + niceD(addD(mondayOf($('al_start').value || weekStartStr()), DAYS.indexOf(day))).replace(/^\w+,? /, '');
+}
+// Who already has this day + time with this coach (that week, or from the start week on for a permanent lesson)
+async function alTaken(day, time, coach) {
+  if ($('al_scope').value === 'week') return { names: weekRows.filter(p => p.status !== 'Cancelled' && p.day === day && p.time === time && (p.coach || '') === coach).map(p => p.student_name) };
+  const start = mondayOf($('al_start').value || weekStartStr());
+  const { data, error } = await sb.from('private_lessons').select('student_name,coach,start_date,end_date').eq('day', day).eq('time', time).not('status', 'in', '("Cancelled","Dropped")');
+  return error ? { error } : { names: data.filter(l => (l.coach || '') === coach && runsBetween(l, start)).map(l => l.student_name) };
+}
 function alPrice() {
   const dur = $('al_duration').value, shared = !!alPick.partner;
   if (!alPriceTouched) $('al_priceIn').value = alRegular();
@@ -3244,13 +3257,19 @@ async function saveAdd() {
   const type = pt ? 'Shared' : 'Solo', kids = pt ? [st, pt] : [st], name = s => s.first_name + ' ' + s.last_name;
   const custom = alCustom();
   if ($('al_priceIn').value.trim() && custom === null && isNaN(parseFloat($('al_priceIn').value.replace(/[^0-9.]/g, '')))) return alMsg('Price should be a number.', true);
-  $('al_save').disabled = true; alMsg('Saving…');
+  $('al_save').disabled = true; alMsg('Checking the time…');
+  const tk = await alTaken(day, time, coach);
+  if (tk.error) { $('al_save').disabled = false; return alMsg(tk.error.message, true); }
+  if (tk.names.length && !confirm(day + ' ' + time + ' already has ' + [...new Set(tk.names)].join(' and ') + '.\n\nAdd ' + kids.map(name).join(' and ') + ' to the same time anyway?')) { $('al_save').disabled = false; return alMsg(''); }
+  alMsg('Saving…');
   let res;
+  // One-week lessons have no length of their own, so 45/60 min keeps its price and says the length in the notes
+  const longWk = dur !== '30 min';
   if ($('al_scope').value === 'week') {
     // One-week lesson = Add exception (shows as "This week")
     res = await sb.from('schedule_exceptions').insert(kids.map(k => ({ gym_id: gymId, lesson_id: 'BASE_' + k.id + '_' + day, student_id: k.id, student_name: name(k),
       coach, base_day: '', base_time: '', week_start: weekStartStr(), original_date: dateFor(day), type: 'Add', new_day: day, new_time: time, new_coach: coach,
-      status: 'Active', notes: $('al_focus').value.trim() || null, lesson_type: type, created_at: new Date().toISOString(), extra: custom === null ? {} : { Price: '$' + custom } })));
+      status: 'Active', notes: [longWk && dur, $('al_focus').value.trim()].filter(Boolean).join(' · ') || null, lesson_type: type, created_at: new Date().toISOString(), extra: custom !== null ? { Price: '$' + custom } : longWk ? { Price: priceFor(dur, type) } : {} })));
   } else {
     const start = mondayOf($('al_start').value || weekStartStr()), pairId = pt ? 'PAIR' + Date.now() : null;
     res = await sb.from('private_lessons').insert(kids.map(k => ({ gym_id: gymId, student_id: k.id, student_name: name(k), coach, day, time, duration: dur,
